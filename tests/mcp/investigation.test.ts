@@ -1,0 +1,453 @@
+import { randomUUID } from "node:crypto";
+
+import { createMCPClient } from "@ai-sdk/mcp";
+import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
+import { asSchema } from "ai";
+import { expect, it } from "vite-plus/test";
+import { z } from "zod";
+
+import { serverCommand } from "../support/server-command.js";
+
+import { callWorkThrough } from "./support/work-through-client.js";
+
+const reference = z.object({ id: z.string() });
+const opened = z.object({ investigation: reference, branch: reference, thought: reference });
+const advanced = z.object({ thought: reference });
+const forked = opened.pick({ branch: true, thought: true });
+
+const binary = process.env["ULTRA_PLANNING_TEST_BIN"];
+const command = binary === undefined ? serverCommand : { command: binary, args: [] };
+
+async function connect(): Promise<Client> {
+  const client = new Client({ name: "investigation-test", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({ ...command, stderr: "pipe" }));
+  return client;
+}
+
+function tool(
+  client: Client,
+): (args: Record<string, string | number | object>) => ReturnType<Client["callTool"]> {
+  return async (args) => await client.callTool({ name: "investigation", arguments: args });
+}
+
+it("advertises valid flat action arguments to AI SDK models", async () => {
+  const client = await createMCPClient({ transport: new StdioMCPTransport(command) });
+  try {
+    const modelTool = (await client.tools())["investigation"];
+    if (modelTool === undefined) {
+      throw new Error("Investigation tool was not listed");
+    }
+    const modelSchema = z
+      .looseObject({ type: z.literal("object") })
+      .parse(await asSchema(modelTool.inputSchema).jsonSchema);
+    const schema = fromJsonSchema(modelSchema);
+    const validate = schema["~standard"].validate;
+    const open = { action: "open", title: "Migration", content: "Compare approaches" };
+    expect(await validate(open)).toEqual({ value: open });
+    expect(await validate({ action: "list" })).toEqual({ value: { action: "list" } });
+    expect(await validate({ action: "list", title: open.title })).toHaveProperty("issues");
+    expect(await validate({ action: "open", title: open.title })).toHaveProperty("issues");
+    expect(await client.callTool({ name: "investigation", arguments: open })).toMatchObject({
+      structuredContent: {
+        investigation: { title: open.title },
+        thought: { content: open.content },
+      },
+    });
+    expect(
+      await client.callTool({
+        name: "investigation",
+        arguments: { action: "list", title: open.title },
+      }),
+    ).toMatchObject({ isError: true });
+  } finally {
+    await client.close();
+  }
+});
+
+it("retains branch-local history, compares Observations, and rejects stale updates", async () => {
+  const client = await connect();
+  const call = tool(client);
+  let investigationId: string;
+  try {
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+      "work_through",
+      "investigation",
+    ]);
+    await callWorkThrough(client, { kind: "step", content: "Short task" });
+    const initial = opened.parse(
+      (await call({ action: "open", title: "Migration", content: "Compare approaches" }))
+        .structuredContent,
+    );
+    investigationId = initial.investigation.id;
+    const main = { investigationId, branchId: initial.branch.id };
+    const first = { ...main, expectedThoughtId: initial.thought.id };
+    const results = await Promise.all([
+      call({ action: "extend", ...first, content: "Use a shadow copy" }),
+      call({ action: "extend", ...first, content: "Use dual writes" }),
+    ]);
+    const success = results.find((result) => result.isError !== true);
+    const next = advanced.parse(success?.structuredContent).thought;
+    expect(results.find((result) => result.isError === true)?.structuredContent).toMatchObject({
+      error: { code: "conflict", currentThought: { id: next.id } },
+    });
+
+    const fork = forked.parse(
+      (
+        await call({
+          action: "fork",
+          ...main,
+          fromThoughtId: initial.thought.id,
+          title: "Alternative",
+        })
+      ).structuredContent,
+    );
+    const side = { investigationId, branchId: fork.branch.id };
+    const sideStart = { ...side, expectedThoughtId: fork.thought.id };
+    await expect(
+      call({ action: "revise", ...sideStart, revisesThoughtId: next.id, content: "Invalid" }),
+    ).resolves.toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "invalid_thought" } },
+    });
+    const comparison = {
+      identity: "migration dry run",
+      conditions: "seed A",
+      outcome: "rows preserved",
+    };
+    const observation = {
+      kind: "check",
+      claim: "Rows survive migration",
+      probe: "Run migration dry run",
+      outcome: "All rows present",
+      source: "host test log",
+      comparison,
+    };
+    const [revision, checked] = await Promise.all([
+      call({
+        action: "revise",
+        ...sideStart,
+        revisesThoughtId: initial.thought.id,
+        content: "Try the online path",
+      }),
+      call({ action: "observe", ...main, expectedThoughtId: next.id, observation }),
+    ]);
+    const revisionId = advanced.parse(revision.structuredContent).thought.id;
+    const checkId = advanced.parse(checked.structuredContent).thought.id;
+    expect((await call({ action: "history", ...side })).structuredContent).toMatchObject({
+      thoughts: {
+        items: [
+          { id: initial.thought.id, content: "Compare approaches" },
+          { id: revisionId, revisesThoughtId: initial.thought.id },
+        ],
+      },
+    });
+    const sideObservation = await call({
+      action: "observe",
+      ...side,
+      expectedThoughtId: revisionId,
+      observation,
+    });
+    expect(sideObservation.structuredContent).not.toHaveProperty("nudge");
+    const sideId = advanced.parse(sideObservation.structuredContent).thought.id;
+    let head = checkId;
+    for (let index = 0; index < 20; index += 1) {
+      head = advanced.parse(
+        (
+          await call({
+            action: "extend",
+            ...main,
+            expectedThoughtId: head,
+            content: `Step ${index}`,
+          })
+        ).structuredContent,
+      ).thought.id;
+    }
+    const repeat = await call({
+      action: "observe",
+      ...main,
+      expectedThoughtId: head,
+      observation: { ...observation, probe: "Repeat the dry run" },
+    });
+    expect(repeat.structuredContent).toMatchObject({ nudge: { matchingThoughtId: checkId } });
+    head = advanced.parse(repeat.structuredContent).thought.id;
+    for (const changed of [
+      undefined,
+      { identity: comparison.identity },
+      { ...comparison, conditions: "seed B" },
+      { ...comparison, outcome: "rows lost" },
+    ]) {
+      const followUp = await call({
+        action: "observe",
+        ...main,
+        expectedThoughtId: head,
+        observation: { ...observation, comparison: changed },
+      });
+      expect(followUp.structuredContent).not.toHaveProperty("nudge");
+      head = advanced.parse(followUp.structuredContent).thought.id;
+    }
+    expect(
+      (await call({ action: "history", ...main, offset: 2, limit: 1 })).structuredContent,
+    ).toMatchObject({
+      thoughts: {
+        items: [{ id: checkId, observation: { ...observation, provenance: "caller_reported" } }],
+        nextOffset: 3,
+      },
+    });
+    expect(
+      await call({
+        action: "conclude",
+        investigationId,
+        finding: "Invalid",
+        observationIds: [next.id],
+        openQuestions: [],
+      }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "invalid_observation" } },
+    });
+    for (const finding of ["Both worked", "Prefer the online path"]) {
+      expect(
+        (
+          await call({
+            action: "conclude",
+            investigationId,
+            finding,
+            observationIds: [checkId, sideId],
+            openQuestions: ["What is the production throughput?"],
+          })
+        ).isError,
+      ).not.toBe(true);
+    }
+    expect((await call({ action: "inspect", investigationId })).structuredContent).toMatchObject({
+      conclusions: {
+        items: [
+          { finding: "Both worked" },
+          { finding: "Prefer the online path", observationIds: [checkId, sideId] },
+        ],
+      },
+    });
+
+    const sameTitle = opened.parse(
+      (await call({ action: "open", title: "Migration", content: "Another investigation" }))
+        .structuredContent,
+    );
+    for (let index = 2; index < 16; index += 1) {
+      expect(
+        (await call({ action: "open", title: "Migration", content: "Another investigation" }))
+          .isError,
+      ).not.toBe(true);
+    }
+    expect(
+      await call({ action: "open", title: "Overflow", content: "Extra investigation" }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "limit" } },
+    });
+    expect((await call({ action: "list", offset: 14, limit: 2 })).structuredContent).toMatchObject({
+      investigations: {
+        items: [
+          { id: sameTitle.investigation.id, title: "Migration" },
+          { id: investigationId, title: "Migration" },
+        ],
+        nextOffset: null,
+      },
+    });
+    expect(
+      await call({ action: "inspect", investigationId: sameTitle.investigation.id }),
+    ).toMatchObject({
+      structuredContent: {
+        investigation: { id: sameTitle.investigation.id },
+        branches: [{ id: sameTitle.branch.id, currentThoughtId: sameTitle.thought.id }],
+      },
+    });
+    expect(await call({ action: "inspect", investigationId })).toMatchObject({
+      structuredContent: { investigation: { id: investigationId } },
+    });
+    const other = await connect();
+    try {
+      expect(await tool(other)({ action: "inspect", investigationId })).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "unknown_investigation" } },
+      });
+    } finally {
+      await other.close();
+    }
+  } finally {
+    await client.close();
+  }
+
+  const restarted = await connect();
+  try {
+    expect(await tool(restarted)({ action: "inspect", investigationId })).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_investigation" } },
+    });
+    expect((await tool(restarted)({ action: "list" })).structuredContent).toMatchObject({
+      investigations: { items: [], nextOffset: null },
+    });
+    expect(
+      await tool(restarted)({ action: "inspect", investigationId: randomUUID() }),
+    ).toMatchObject({ isError: true });
+  } finally {
+    await restarted.close();
+  }
+}, 30_000);
+
+it("nudges only when a matching Probe was recorded on the fork", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    const initial = opened.parse(
+      (await call({ action: "open", title: "Migration", content: "Compare approaches" }))
+        .structuredContent,
+    );
+    const investigationId = initial.investigation.id;
+    const main = { investigationId, branchId: initial.branch.id };
+    const observation = {
+      kind: "probe",
+      probe: "Run migration dry run",
+      outcome: "All rows present",
+      comparison: {
+        identity: "migration dry run",
+        conditions: "seed A",
+        outcome: "rows preserved",
+      },
+    };
+    const original = advanced.parse(
+      (
+        await call({
+          action: "observe",
+          ...main,
+          expectedThoughtId: initial.thought.id,
+          observation,
+        })
+      ).structuredContent,
+    ).thought;
+    const later = advanced.parse(
+      (
+        await call({
+          action: "extend",
+          ...main,
+          expectedThoughtId: original.id,
+          content: "Continue",
+        })
+      ).structuredContent,
+    ).thought;
+    const fork = forked.parse(
+      (await call({ action: "fork", ...main, fromThoughtId: original.id, title: "Alternative" }))
+        .structuredContent,
+    );
+    const side = { investigationId, branchId: fork.branch.id };
+    expect((await call({ action: "history", ...side })).structuredContent).toMatchObject({
+      branch: { currentThoughtId: original.id },
+      thoughts: { items: [{ id: initial.thought.id }, { id: original.id }] },
+    });
+    expect((await call({ action: "history", ...main })).structuredContent).toMatchObject({
+      branch: { currentThoughtId: later.id },
+    });
+
+    const firstLocal = await call({
+      action: "observe",
+      ...side,
+      expectedThoughtId: original.id,
+      observation,
+    });
+    expect(firstLocal.structuredContent).not.toHaveProperty("nudge");
+    const firstLocalId = advanced.parse(firstLocal.structuredContent).thought.id;
+    const repeat = await call({
+      action: "observe",
+      ...side,
+      expectedThoughtId: firstLocalId,
+      observation,
+    });
+    expect(repeat.structuredContent).toMatchObject({ nudge: { matchingThoughtId: firstLocalId } });
+  } finally {
+    await client.close();
+  }
+});
+
+it("keeps retained records readable when write and page limits are reached", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    const initial = opened.parse(
+      (await call({ action: "open", title: "Capacity", content: "First Thought" }))
+        .structuredContent,
+    );
+    const investigationId = initial.investigation.id;
+    const branch = { investigationId, branchId: initial.branch.id };
+    const fork = { action: "fork", ...branch, fromThoughtId: initial.thought.id, title: "Fork" };
+    for (let index = 1; index < 16; index += 1) {
+      expect((await call(fork)).isError).not.toBe(true);
+    }
+    expect(await call(fork)).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "limit" } },
+    });
+
+    const observation = await call({
+      action: "observe",
+      ...branch,
+      expectedThoughtId: initial.thought.id,
+      observation: { kind: "probe", probe: "Read the logs", outcome: "Found an error" },
+    });
+    const observationId = advanced.parse(observation.structuredContent).thought.id;
+    const conclusion = {
+      action: "conclude",
+      investigationId,
+      finding: "The logs contain an error",
+      observationIds: [observationId],
+      openQuestions: [],
+    };
+    for (let index = 0; index < 32; index += 1) {
+      expect((await call(conclusion)).isError).not.toBe(true);
+    }
+    expect(await call(conclusion)).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "limit" } },
+    });
+
+    expect((await call({ action: "history", ...branch, limit: 11 })).isError).toBe(true);
+    expect(
+      (
+        await call({
+          action: "extend",
+          ...branch,
+          expectedThoughtId: observationId,
+          content: "x".repeat(1001),
+        })
+      ).isError,
+    ).toBe(true);
+    let head = observationId;
+    for (let index = 2; index < 512; index += 1) {
+      const result = await call({
+        action: "extend",
+        ...branch,
+        expectedThoughtId: head,
+        content: "Follow-up",
+      });
+      head = advanced.parse(result.structuredContent).thought.id;
+    }
+    expect(
+      await call({ action: "extend", ...branch, expectedThoughtId: head, content: "Overflow" }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "limit" } },
+    });
+    expect(
+      (await call({ action: "history", ...branch, offset: 511 })).structuredContent,
+    ).toMatchObject({
+      thoughts: { items: [{ id: head, content: "Follow-up" }], nextOffset: null },
+    });
+    expect(
+      (await call({ action: "inspect", investigationId, offset: 31 })).structuredContent,
+    ).toMatchObject({
+      conclusions: { items: [{ observationIds: [observationId] }], nextOffset: null },
+    });
+  } finally {
+    await client.close();
+  }
+}, 30_000);

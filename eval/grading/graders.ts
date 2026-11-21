@@ -1,4 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { z } from "zod";
+
+import { jsonObjectSchema } from "../shared/json.js";
 
 import { gradeCodeCandidate } from "./code-sandbox.js";
 
@@ -31,6 +35,18 @@ interface Rational {
 
 const finalAnswerMarkers = ["####", "the answer is", "answer:", "final answer:"];
 export const BBEH_EVALUATOR_REVISION = "80d12ca916b7158f22293fcf3144f4d3d854d4be";
+
+const diagnosisSchema = z.strictObject({ cause: z.string().min(1), observation: jsonObjectSchema });
+
+function parseDiagnosis(text: string): z.infer<typeof diagnosisSchema> | undefined {
+  const json = text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1");
+  try {
+    const result = diagnosisSchema.safeParse(JSON.parse(json));
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function normalizeAnswer(value: string): string {
   return value
@@ -359,6 +375,12 @@ export async function gradeTaskAnswer(
   options: GradeTaskOptions = {},
 ): Promise<TaskGrade> {
   switch (task.graderId) {
+    case "debugging-diagnosis-v1": {
+      const expected = parseDiagnosis(task.expectedAnswer);
+      if (expected === undefined) return ungraded("Invalid debugging answer key.");
+      const actual = parseDiagnosis(answer);
+      return graded(isDeepStrictEqual(actual, expected));
+    }
     case "exact-answer-v1": {
       const final = finalAnswer(answer);
       const expected = finalAnswer(task.expectedAnswer);

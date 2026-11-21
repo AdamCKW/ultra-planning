@@ -1,14 +1,14 @@
 {
   "name": "ultra-planning",
-  "version": "0.1.0",
+  "version": "0.2.0-rc.0",
   "description": "Ultra Planning MCP server",
-  "private": true,
   "type": "module",
   "bin": {
     "ultra-planning": "./dist/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "docs/investigations.md"
   ],
   "engines": {
     "node": "^24.11.0 || >=26.0.0"

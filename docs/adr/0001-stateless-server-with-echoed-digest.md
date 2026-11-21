@@ -1,10 +1,12 @@
-# Stateless server with an echoed Digest, not server memory
+# Stateless `work_through` with an echoed Digest
 
-Ultra Planning keeps no Thoughts or other data between calls. The checks that look across Thoughts (a stable answer, repeated Thoughts, the soft cap) work through a Digest: a small token the server mints in each reply and the model sends back with its next call. The original sequential-thinking server kept a per-connection history that the model never saw, and that history grew without limit (10 GB+). MCP 2026-07-28 is a stateless protocol and recommends server-minted handles passed as tool arguments. Every check worth doing can run from a small Digest, so server memory would add risk and buy nothing.
+This decision applies to `work_through`. [ADR 0002](./0002-in-memory-investigations.md) records the design for process-local Investigations.
+
+`work_through` keeps no Thoughts or other data between calls. The Digest carries the bounded history used for stable-answer, repeated-Thought, oscillation, and soft-cap Nudges. The server returns a new Digest with each reply, and the model can supply it with the next call.
 
 ## Considered Options
 
-- **Server memory (in-process or persisted):** rejected. It breaks under stateless 2026-07-28 transports and horizontal scaling, and brings back the original's unbounded growth.
+- **Server memory:** rejected for `work_through`. The Digest provides the comparison data this tool needs and lets the same call work across server instances.
 - **No cross-Thought checks:** rejected. Answer-agreement and duplicate checks are the main lever against over-calling and wasted tokens.
 
 ## Consequences

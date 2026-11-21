@@ -108,6 +108,7 @@ describe("CLI over Streamable HTTP", () => {
     const endpoint = new URL(`http://127.0.0.1:${String(port)}/custom/mcp`);
     await client.connect(new StreamableHTTPClientTransport(endpoint));
 
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["work_through"]);
     const reply = await callWorkThrough(client, {
       kind: "step",
       content: "explicit HTTP selection",

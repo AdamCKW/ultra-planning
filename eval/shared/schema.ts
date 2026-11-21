@@ -22,6 +22,7 @@ export type ModelProvider = z.infer<typeof providerSchema>;
 
 export const graderIdSchema = z.enum([
   "exact-answer-v1",
+  "debugging-diagnosis-v1",
   "numeric-exact-v1",
   "aime-integer-v1",
   "bbeh-match-v1",

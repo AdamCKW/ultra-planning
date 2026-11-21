@@ -3,7 +3,11 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { baselineFixtureServer, nudgeFixtureServer } from "./fixtures/servers.js";
+import {
+  baselineFixtureServer,
+  investigationFixtureServer,
+  nudgeFixtureServer,
+} from "./fixtures/servers.js";
 import { readEvaluationConfig, readTaskFile } from "./run/config.js";
 import { createProviderModel } from "./run/providers.js";
 import { formatError, runEvaluation } from "./run/runner.js";
@@ -96,7 +100,10 @@ function configForMode(config: EvaluationConfig, mode: ExecutionMode): Evaluatio
     return {
       ...config,
       baselineServer: baselineFixtureServer(config.baselineServer),
-      ultrathinkingServer: nudgeFixtureServer,
+      ultrathinkingServer:
+        config.fixtureScenario === "investigation"
+          ? investigationFixtureServer
+          : nudgeFixtureServer,
     };
   }
 
@@ -197,12 +204,14 @@ export async function runEvaluationCommand(
 
     const fixtures =
       argumentsParsed.mode === "fixture" ? await import("./fixtures/model.js") : undefined;
-    const createModel = fixtures?.createFixtureModel ?? createProviderModel;
     const evaluation = await runEvaluation({
       config,
       tasks,
       ledger,
-      createModel,
+      createModel:
+        fixtures === undefined
+          ? createProviderModel
+          : (slot, context) => fixtures.createFixtureModel(slot, context, config.fixtureScenario),
       onResult: async (row) => {
         await appendFile(resultsPath, `${JSON.stringify(row)}\n`, { mode: 0o600 });
       },

@@ -81,6 +81,7 @@ const configSchema = z
   .object({
     version: z.literal(1),
     runId: z.string().min(1),
+    fixtureScenario: z.literal("investigation").optional(),
     phase: phaseSchema,
     systemPrompt: z.string().min(1),
     conditions: z.array(conditionSchema).min(1),

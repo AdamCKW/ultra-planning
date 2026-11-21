@@ -86,3 +86,19 @@ describe("deterministic corpus graders", () => {
     ).resolves.toMatchObject({ status: "graded", correct: false });
   });
 });
+it("grades debugging JSON by diagnosis and case-sensitive evidence", async () => {
+  const task = {
+    graderId: "debugging-diagnosis-v1" as const,
+    expectedAnswer: '{"cause":"wrong-key","observation":{"keys":["Alpha"]}}',
+  };
+  await expect(
+    gradeTaskAnswer(task, '{\n  "observation": {"keys": ["Alpha"]},\n  "cause": "wrong-key"\n}'),
+  ).resolves.toMatchObject({ correct: true });
+  for (const answer of [
+    '{"cause":"wrong-key","observation":{"keys":["alpha"]}}',
+    '{"cause":"wrong-cause","observation":{"keys":["Alpha"]}}',
+    '{"cause":"wrong-key"}',
+  ]) {
+    await expect(gradeTaskAnswer(task, answer)).resolves.toMatchObject({ correct: false });
+  }
+});

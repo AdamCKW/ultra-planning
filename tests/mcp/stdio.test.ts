@@ -21,7 +21,7 @@ describe("CLI over stdio", () => {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      expect(tools.map((tool) => tool.name)).toEqual(["work_through"]);
+      expect(tools.map((tool) => tool.name)).toEqual(["work_through", "investigation"]);
       await callWorkThrough(client, { kind: "step", content: "first thought" });
     } finally {
       await client.close();

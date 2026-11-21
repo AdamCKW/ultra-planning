@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "runId": "debugging-fixture-v2",
+  "fixtureScenario": "investigation",
+  "phase": "pilot",
+  "systemPrompt": "Diagnose the bug and give the requested cause and reproducible observation. Use tools when useful.",
+  "conditions": ["no-mcp", "baseline", "ultrathinking"],
+  "models": [
+    {
+      "id": "deterministic-fixture",
+      "provider": "fixture",
+      "model": "fixture-model-v1",
+      "inputUsdPerMillion": 0,
+      "outputUsdPerMillion": 0,
+      "maxOutputTokens": 128,
+      "repeats": 2
+    }
+  ],
+  "taskFile": "./tasks.jsonl",
+  "maxSteps": 25,
+  "budgetLimitUsd": 9.5,
+  "baselineServer": {
+    "package": "@modelcontextprotocol/server-sequential-thinking",
+    "version": "2.0.0",
+    "command": "pnpm",
+    "args": ["dlx", "@modelcontextprotocol/server-sequential-thinking@2.0.0"]
+  },
+  "ultrathinkingServer": {
+    "command": "node",
+    "cwd": "../..",
+    "args": ["dist/index.js"]
+  },
+  "ledgerPath": "../fixtures/out/debugging-ledger.json",
+  "resultsPath": "../fixtures/out/debugging-results.jsonl"
+}
