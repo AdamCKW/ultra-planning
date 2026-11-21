@@ -1,4 +1,4 @@
-# Ultrathinking
+# Ultra Planning
 
 An MCP server that gives language models a structured way to think step by step inside the chat, so models without built-in reasoning answer better than they do alone.
 
@@ -37,9 +37,9 @@ _Avoid_: Warning, error, critique
 ## Evaluation
 
 **Condition**:
-One way of running a model in the eval: with no MCP, with the original sequential-thinking server (the **Baseline**), or with Ultrathinking.
+One way of running a model in the eval: with no MCP, with the original sequential-thinking server (the **Baseline**), or with Ultra Planning.
 _Avoid_: Variant, mode, arm
 
 **Regression**:
-A drop in a model's score over all eval tasks, larger than the agreed margin, when using Ultrathinking compared with no MCP.
+A drop in a model's score over all eval tasks, larger than the agreed margin, when using Ultra Planning compared with no MCP.
 _Avoid_: Degradation, worse performance

@@ -10,7 +10,7 @@ Run the mechanics fixture without API credentials or model calls:
 pnpm eval -- --config eval/fixtures/run.json --fixture
 ```
 
-The fixture writes `eval/fixtures/out/fixture-results.jsonl`, a manifest beside it, a summary beside it, and a durable ledger under `eval/fixtures/out/`. The fixture Baseline implements the pinned tool name and required input fields so the harness can exercise tool calling. It does not run or reproduce `@modelcontextprotocol/server-sequential-thinking@2.0.0`; its results verify harness mechanics only and are not Baseline behavior or benchmark scores. The Ultrathinking fixture server returns a deterministic marked Nudge to exercise that telemetry path.
+The fixture writes `eval/fixtures/out/fixture-results.jsonl`, a manifest beside it, a summary beside it, and a durable ledger under `eval/fixtures/out/`. The fixture Baseline implements the pinned tool name and required input fields so the harness can exercise tool calling. It does not run or reproduce `@modelcontextprotocol/server-sequential-thinking@2.0.0`; its results verify harness mechanics only and are not Baseline behavior or benchmark scores. The Ultra Planning fixture server returns a deterministic marked Nudge to exercise that telemetry path.
 
 The local checks cover all Conditions, repeats, successful and incorrect answers, provider failure, the 25-step cap, estimate reservation and budget exhaustion, tool counts, check transitions, Nudge counts, step usage, durable spend carry-over and manifest/results writing. They make no paid provider requests.
 

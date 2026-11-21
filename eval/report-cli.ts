@@ -36,7 +36,7 @@ const reportConfigSchema = z
   })
   .strict();
 
-/* eslint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
+/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
 const runManifestSchema = z.object({
   config: z.object({
     runId: z.string(),
@@ -44,7 +44,7 @@ const runManifestSchema = z.object({
     models: z.array(z.object({ id: z.string(), repeats: z.number().int().positive() })),
   }),
 });
-/* eslint-enable unicorn/max-nested-calls */
+/* oxlint-enable unicorn/max-nested-calls */
 type RunManifest = z.infer<typeof runManifestSchema>;
 
 function usage(): string {

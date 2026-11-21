@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import { connect as tcpConnect } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { readHttpServerOptions, startHttpServer } from "../http.js";
 import { createServer } from "../server.js";

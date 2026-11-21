@@ -1,4 +1,7 @@
-pnpm exec lint-staged
+#!/bin/sh
+set -e
+
+pnpm exec vp staged
 pnpm run typecheck
 pnpm run build
 pnpm run test

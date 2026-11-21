@@ -288,7 +288,7 @@ const frozenPolicySchema = z
   })
   .strict();
 
-/* eslint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
+/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
 export const frozenAnalysisManifestSchema = z
   .object({
     version: z.literal(1),
@@ -316,7 +316,7 @@ export const frozenAnalysisManifestSchema = z
     sha256: z.string(),
   })
   .strict();
-/* eslint-enable unicorn/max-nested-calls */
+/* oxlint-enable unicorn/max-nested-calls */
 export type FrozenAnalysisManifest = z.infer<typeof frozenAnalysisManifestSchema>;
 
 interface PilotFilterOptions {

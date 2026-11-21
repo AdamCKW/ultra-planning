@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createServer as createTcpServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { callChain, serverCommand } from "./work-through-client.js";
 

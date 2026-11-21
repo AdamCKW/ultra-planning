@@ -86,7 +86,7 @@ interface FormattedError {
   kind: string;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- accepts any thrown value; the `unknown` keyword is banned in this repo.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- accepts any thrown value; the `unknown` keyword is banned in this repo.
 export function formatError<Thrown>(error: Thrown): FormattedError {
   return error instanceof Error
     ? { message: error.message, kind: error.name }

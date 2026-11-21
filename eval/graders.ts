@@ -247,7 +247,7 @@ function parseCalendarSlot(value: string): CalendarSlot | null {
   return end <= start ? null : { day: match[1].slice(0, 3).toLocaleLowerCase("en-US"), start, end };
 }
 
-/* eslint-disable unicorn/max-nested-calls -- nested Zod schemas make the grader input contracts explicit. */
+/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the grader input contracts explicit. */
 const meetingConstraintsSchema = z
   .object({
     dayStart: z.number().int().min(0).max(1439),
@@ -279,7 +279,7 @@ const meetingScheduleSchema = z.array(
 const codeGraderDataSchema = z.object({
   tests: z.array(z.object({ input: z.string(), expectedOutput: z.string() }).strict()).min(1),
 });
-/* eslint-enable unicorn/max-nested-calls */
+/* oxlint-enable unicorn/max-nested-calls */
 
 type MeetingConstraints = z.infer<typeof meetingConstraintsSchema>;
 type MeetingSchedule = z.infer<typeof meetingScheduleSchema>;

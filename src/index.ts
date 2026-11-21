@@ -11,7 +11,7 @@ function selectTransport(arguments_: readonly string[]): TransportMode {
     return "stdio";
   }
   if (arguments_.length !== 2 || arguments_[0] !== "--transport") {
-    throw new Error("Usage: ultrathinking [--transport stdio|http]");
+    throw new Error("Usage: ultra-planning [--transport stdio|http]");
   }
   if (arguments_[1] === "stdio" || arguments_[1] === "http") {
     return arguments_[1];

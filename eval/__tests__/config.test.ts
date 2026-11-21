@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { parseEvaluationConfig } from "../config.js";
 import { jsonValueSchema } from "../json.js";

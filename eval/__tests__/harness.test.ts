@@ -1,5 +1,5 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import { TOOL_NAME } from "../../src/server.js";
 import { createFixtureModel, textAnswer, toolCall } from "../fixtures/model.js";

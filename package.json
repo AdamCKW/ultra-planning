@@ -1,17 +1,17 @@
 {
-  "name": "ultrathinking",
+  "name": "ultra-planning",
   "version": "0.1.0",
-  "description": "MCP server",
+  "description": "Ultra Planning MCP server",
   "private": true,
   "type": "module",
   "bin": {
-    "ultrathinking": "./dist/index.js"
+    "ultra-planning": "./dist/index.js"
   },
   "files": [
     "dist"
   ],
   "engines": {
-    "node": ">=24"
+    "node": "^24.11.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -22,14 +22,14 @@
     "eval:fixtures": "pnpm build && pnpm eval -- --config eval/fixtures/run.json --fixture",
     "inspect": "pnpm build && pnpm dlx @modelcontextprotocol/inspector node dist/index.js",
     "typecheck": "tsc",
-    "lint": "eslint . --max-warnings=0",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
-    "prepare": "husky"
+    "lint": "vp lint --deny-warnings",
+    "lint:fix": "vp lint --fix --deny-warnings",
+    "format": "vp fmt",
+    "format:check": "vp fmt --check",
+    "test": "vp test",
+    "test:watch": "vp test watch",
+    "check": "vp check --deny-warnings && vp test",
+    "prepare": "vp config --no-agent"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.97",
@@ -42,21 +42,11 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^26.6.6",
-    "eslint": "^10.14.0",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-import-resolver-typescript": "^4.4.5",
-    "eslint-plugin-import-x": "^4.17.1",
-    "eslint-plugin-unicorn": "^79.0.0",
-    "husky": "^9.1.7",
-    "lint-staged": "^17.6.0",
-    "prettier": "^3.9.10",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.72.1",
-    "vitest": "^5.1.0"
+    "vite-plus": "1.7.0"
   },
   "devEngines": {
     "packageManager": {
@@ -65,5 +55,5 @@
       "onFail": "download"
     }
   },
-  "packageManager": "pnpm@12.18.0"
+  "packageManager": "pnpm@12.16.1"
 }

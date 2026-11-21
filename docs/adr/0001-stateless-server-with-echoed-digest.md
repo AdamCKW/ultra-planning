@@ -1,6 +1,6 @@
 # Stateless server with an echoed Digest, not server memory
 
-Ultrathinking keeps no Thoughts or other data between calls. The checks that look across Thoughts (a stable answer, repeated Thoughts, the soft cap) work through a Digest: a small token the server mints in each reply and the model sends back with its next call. The original sequential-thinking server kept a per-connection history that the model never saw, and that history grew without limit (10 GB+). MCP 2026-07-28 is a stateless protocol and recommends server-minted handles passed as tool arguments. Every check worth doing can run from a small Digest, so server memory would add risk and buy nothing.
+Ultra Planning keeps no Thoughts or other data between calls. The checks that look across Thoughts (a stable answer, repeated Thoughts, the soft cap) work through a Digest: a small token the server mints in each reply and the model sends back with its next call. The original sequential-thinking server kept a per-connection history that the model never saw, and that history grew without limit (10 GB+). MCP 2026-07-28 is a stateless protocol and recommends server-minted handles passed as tool arguments. Every check worth doing can run from a small Digest, so server memory would add risk and buy nothing.
 
 ## Considered Options
 
