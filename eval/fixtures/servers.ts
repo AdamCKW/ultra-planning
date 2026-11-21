@@ -1,8 +1,8 @@
 import path from "node:path";
 
-import { pinnedBaselinePackage } from "../config.js";
+import { pinnedBaselinePackage } from "../run/config.js";
 
-import type { EvaluationConfig, StdioServerConfig } from "../config.js";
+import type { EvaluationConfig, StdioServerConfig } from "../run/config.js";
 
 const projectRoot = path.resolve(import.meta.dirname, "../..");
 

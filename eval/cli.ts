@@ -3,16 +3,16 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { readEvaluationConfig, readTaskFile } from "./config.js";
 import { baselineFixtureServer, nudgeFixtureServer } from "./fixtures/servers.js";
-import { createProviderModel } from "./providers.js";
-import { formatError, runEvaluation } from "./runner.js";
-import { FileBudgetLedger } from "./spend.js";
-import { sha256 } from "./utilities.js";
+import { readEvaluationConfig, readTaskFile } from "./run/config.js";
+import { createProviderModel } from "./run/providers.js";
+import { formatError, runEvaluation } from "./run/runner.js";
+import { FileBudgetLedger } from "./run/spend.js";
+import { sha256 } from "./shared/utilities.js";
 
-import type { EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
-import type { JsonValue } from "./json.js";
-import type { EvaluationSummary } from "./runner.js";
+import type { EvaluationConfig, ModelSlot, StdioServerConfig } from "./run/config.js";
+import type { EvaluationSummary } from "./run/runner.js";
+import type { JsonValue } from "./shared/json.js";
 
 type ExecutionMode = "fixture" | "live";
 

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseEvaluationConfig } from "../config.js";
-import { jsonValueSchema } from "../json.js";
+import { parseEvaluationConfig } from "../../eval/run/config.js";
+import { jsonValueSchema } from "../../eval/shared/json.js";
 
-import { evaluationConfig, fixtureSlot } from "./records.js";
+import { evaluationConfig, fixtureSlot } from "./support/records.js";
 
-import type { JsonValue } from "../json.js";
-import type { ModelProvider } from "../types.js";
+import type { JsonValue } from "../../eval/shared/json.js";
+import type { ModelProvider } from "../../eval/shared/schema.js";
 
 function rawConfig(provider: ModelProvider, baseURL?: string): JsonValue {
   return jsonValueSchema.parse(

@@ -51,17 +51,17 @@ const tokenUsageSchema = z.object({
 });
 export type TokenUsage = z.infer<typeof tokenUsageSchema>;
 
-/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
+const toolCallSchema = z.object({ name: z.string(), input: jsonValueSchema });
+
 const stepLogSchema = z.object({
   stepNumber: z.number().int().nonnegative(),
   finishReason: z.string(),
-  toolCalls: z.array(z.object({ name: z.string(), input: jsonValueSchema })),
+  toolCalls: z.array(toolCallSchema),
   usage: tokenUsageSchema,
   estimatedCostUsd: z.number(),
   actualCostUsd: z.number().nullable(),
   markedNudges: z.number().int().nonnegative(),
 });
-/* oxlint-enable unicorn/max-nested-calls */
 export type StepLog = z.infer<typeof stepLogSchema>;
 
 const checkTransitionSchema = z.object({

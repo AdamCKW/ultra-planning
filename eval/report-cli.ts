@@ -4,21 +4,21 @@ import { pathToFileURL } from "node:url";
 
 import { z } from "zod";
 
-import { codeSandboxConfigSchema } from "./code-sandbox.js";
 import {
   frozenAnalysisManifestSchema,
   isSameFrozenTask,
   readCorpusCandidates,
   sourceArtifactSchema,
-} from "./corpus.js";
-import { gradeTaskAnswer } from "./graders.js";
-import { parseJsonLines, readJsonFile } from "./json.js";
-import { assertRowsMatchManifest, buildFrozenEvaluationReport } from "./scoring.js";
-import { CONDITIONS, EASY_CONDITIONS, evalRunResultSchema, phaseSchema } from "./types.js";
+} from "./analysis/corpus.js";
+import { assertRowsMatchManifest, buildFrozenEvaluationReport } from "./analysis/scoring.js";
+import { codeSandboxConfigSchema } from "./grading/code-sandbox.js";
+import { gradeTaskAnswer } from "./grading/graders.js";
+import { parseJsonLines, readJsonFile } from "./shared/json.js";
+import { CONDITIONS, EASY_CONDITIONS, evalRunResultSchema, phaseSchema } from "./shared/schema.js";
 
-import type { CodeSandboxConfig } from "./code-sandbox.js";
-import type { CorpusCandidate, FrozenAnalysisManifest } from "./corpus.js";
-import type { EvalRunResult } from "./types.js";
+import type { CorpusCandidate, FrozenAnalysisManifest } from "./analysis/corpus.js";
+import type { CodeSandboxConfig } from "./grading/code-sandbox.js";
+import type { EvalRunResult } from "./shared/schema.js";
 
 const reportConfigSchema = z
   .object({
@@ -36,15 +36,15 @@ const reportConfigSchema = z
   })
   .strict();
 
-/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
+const runModelSchema = z.object({ id: z.string(), repeats: z.number().int().positive() });
+
 const runManifestSchema = z.object({
   config: z.object({
     runId: z.string(),
     phase: phaseSchema,
-    models: z.array(z.object({ id: z.string(), repeats: z.number().int().positive() })),
+    models: z.array(runModelSchema),
   }),
 });
-/* oxlint-enable unicorn/max-nested-calls */
 type RunManifest = z.infer<typeof runManifestSchema>;
 
 function usage(): string {

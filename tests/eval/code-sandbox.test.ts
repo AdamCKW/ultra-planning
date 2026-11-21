@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildDockerCommand, gradeCodeCandidate } from "../code-sandbox.js";
+import { buildDockerCommand, gradeCodeCandidate } from "../../eval/grading/code-sandbox.js";
 
-import type { CodeSandboxConfig, SandboxExecutionResult } from "../code-sandbox.js";
+import type { CodeSandboxConfig, SandboxExecutionResult } from "../../eval/grading/code-sandbox.js";
 
 async function fixtureExecutor(request: {
   code: string;

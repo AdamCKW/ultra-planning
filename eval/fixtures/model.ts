@@ -1,10 +1,10 @@
 import { MockLanguageModelV4 } from "ai/test";
 
-import { TOOL_NAME } from "../../src/server.js";
-import { BASELINE_TOOL_NAME } from "../types.js";
+import { TOOL_NAME } from "../../src/mcp/server.js";
+import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
-import type { ModelSlot } from "../config.js";
-import type { ModelContext } from "../runner.js";
+import type { ModelSlot } from "../run/config.js";
+import type { ModelContext } from "../run/runner.js";
 
 type FixtureResponse = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
 

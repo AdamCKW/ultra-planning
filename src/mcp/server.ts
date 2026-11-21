@@ -9,7 +9,7 @@ export const TOOL_NAME = "work_through";
 
 const SOFT_CAP_THRESHOLD_ENV = "ULTRATHINKING_SOFT_CAP_THRESHOLD";
 
-const packageJson = readFileSync(new URL("../package.json", import.meta.url), "utf8");
+const packageJson = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
 const { name, version } = z
   .object({ name: z.string(), version: z.string() })
   .parse(JSON.parse(packageJson));

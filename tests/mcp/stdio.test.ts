@@ -2,7 +2,9 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { describe, expect, it } from "vite-plus/test";
 
-import { callChain, serverCommand } from "./work-through-client.js";
+import { serverCommand } from "../support/server-command.js";
+
+import { callWorkThrough, callChain } from "./support/work-through-client.js";
 
 describe("CLI over stdio", () => {
   it("serves the modern protocol, keeps stdout protocol-only, and closes cleanly", async () => {
@@ -20,7 +22,7 @@ describe("CLI over stdio", () => {
       await client.connect(transport);
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name)).toEqual(["work_through"]);
-      await callChain(client, [{ kind: "step", content: "first thought" }]);
+      await callWorkThrough(client, { kind: "step", content: "first thought" });
     } finally {
       await client.close();
     }

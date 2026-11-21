@@ -1,29 +1,15 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
-import { callChain, callWorkThrough, connectInMemory } from "./work-through-client.js";
-
-import type { Client } from "@modelcontextprotocol/client";
+import { callChain, callWorkThrough, connectInMemory } from "./support/work-through-client.js";
 
 const STABLE = "stayed the same";
 const DUPLICATE = "repeats an earlier one";
 const OSCILLATION = "repeat the same alternatives";
 const SOFT_CAP = "suggested Thought count";
 
-const clients: Client[] = [];
-
-async function connect(options?: { softCapThreshold: number }): Promise<Client> {
-  const client = await connectInMemory(options);
-  clients.push(client);
-  return client;
-}
-
-afterEach(async () => {
-  for (const client of clients.splice(0)) await client.close();
-});
-
 describe("work_through tool contract", () => {
   it("advertises only work_through with its schema and read-only annotations", async () => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const { tools } = await connected.listTools();
 
     expect(tools.map((tool) => tool.name)).toEqual(["work_through"]);
@@ -51,7 +37,7 @@ describe("work_through tool contract", () => {
   });
 
   it("returns distinct guidance per kind as one text block ending in a Digest", async () => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const guidance = new Set<string>();
     for (const kind of ["plan", "step", "check", "final"] as const) {
       const reply = await callWorkThrough(connected, { kind, content: "first thought" });
@@ -64,7 +50,7 @@ describe("work_through tool contract", () => {
   });
 
   it("does not cap Thought length and keeps the Digest within 120 characters", async () => {
-    const replies = await callChain(await connect(), [
+    const replies = await callChain(await connectInMemory(), [
       { kind: "step", content: "x".repeat(20_000), answer: "42" },
       { kind: "step", content: "continue", answer: "42" },
       { kind: "step", content: "third", answer: "42" },
@@ -82,21 +68,21 @@ describe("work_through tool contract", () => {
     { kind: "step", content: "wrong answer type", answer: 42 },
     { kind: "step", content: "wrong Digest type", digest: false },
   ])("rejects invalid required or typed inputs: %o", async (arguments_) => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const result = await connected.callTool({ name: "work_through", arguments: arguments_ });
 
     expect(result.isError).toBe(true);
   });
 
   it("rejects a soft-cap threshold that is not a positive safe integer", async () => {
-    await expect(connect({ softCapThreshold: 0 })).rejects.toThrow(RangeError);
+    await expect(connectInMemory({ softCapThreshold: 0 })).rejects.toThrow(RangeError);
   });
 });
 
 describe("soft-cap Nudge", () => {
   it("fires once when a chain reaches the default threshold of ten", async () => {
     const replies = await callChain(
-      await connect(),
+      await connectInMemory(),
       Array.from({ length: 11 }, (_, index) => ({
         kind: "step" as const,
         content: `thought ${String(index + 1)}`,
@@ -108,7 +94,7 @@ describe("soft-cap Nudge", () => {
   });
 
   it("keeps interleaved Digest chains independent", async () => {
-    const connected = await connect({ softCapThreshold: 3 });
+    const connected = await connectInMemory({ softCapThreshold: 3 });
     const [a1, b1] = [
       await callWorkThrough(connected, { kind: "step", content: "A1" }),
       await callWorkThrough(connected, { kind: "step", content: "B1" }),
@@ -129,7 +115,7 @@ describe("soft-cap Nudge", () => {
   });
 
   it("is suppressed on final at the threshold", async () => {
-    const replies = await callChain(await connect({ softCapThreshold: 3 }), [
+    const replies = await callChain(await connectInMemory({ softCapThreshold: 3 }), [
       { kind: "step", content: "first" },
       { kind: "step", content: "second" },
       { kind: "final", content: "complete at the suggested count" },
@@ -140,7 +126,7 @@ describe("soft-cap Nudge", () => {
   });
 
   it("restarts the count after a missing or malformed Digest", async () => {
-    const connected = await connect({ softCapThreshold: 3 });
+    const connected = await connectInMemory({ softCapThreshold: 3 });
     const firstChain = await callChain(connected, [
       { kind: "step", content: "start" },
       { kind: "step", content: "continue" },
@@ -165,7 +151,7 @@ describe("soft-cap Nudge", () => {
 
 describe("stable-answer Nudge", () => {
   it("fires when the current and two prior answers normalize to the same value", async () => {
-    const replies = await callChain(await connect(), [
+    const replies = await callChain(await connectInMemory(), [
       { kind: "step", content: "first calculation", answer: "  Cafe\u{301}\n42  " },
       { kind: "step", content: "second calculation", answer: "Café 42" },
       { kind: "step", content: "third calculation", answer: "  Café   42 " },
@@ -177,7 +163,7 @@ describe("stable-answer Nudge", () => {
   });
 
   it("does not fire when recent answers differ or the current answer is missing", async () => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const [, second] = await callChain(connected, [
       { kind: "step", content: "first answer", answer: "42" },
       { kind: "step", content: "second answer", answer: "42" },
@@ -200,7 +186,7 @@ describe("stable-answer Nudge", () => {
   });
 
   it("is not carried into a chain without a valid Digest", async () => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const chain = await callChain(connected, [
       { kind: "step", content: "first stable answer", answer: "same" },
       { kind: "step", content: "second stable answer", answer: "same" },
@@ -223,7 +209,7 @@ describe("stable-answer Nudge", () => {
 
 describe("duplicate-Thought Nudge", () => {
   it("fires when normalized content matches one of the three recent Thoughts", async () => {
-    const replies = await callChain(await connect(), [
+    const replies = await callChain(await connectInMemory(), [
       { kind: "step", content: "Repeat   this." },
       { kind: "step", content: "A different useful Thought." },
       { kind: "step", content: "Repeat this." },
@@ -234,7 +220,7 @@ describe("duplicate-Thought Nudge", () => {
   });
 
   it("does not fire when the match is outside the three-Thought window", async () => {
-    const replies = await callChain(await connect(), [
+    const replies = await callChain(await connectInMemory(), [
       { kind: "step", content: "old Thought" },
       { kind: "step", content: "new Thought one" },
       { kind: "step", content: "new Thought two" },
@@ -248,7 +234,7 @@ describe("duplicate-Thought Nudge", () => {
 
 describe("answer-oscillation Nudge", () => {
   it("fires when the answer alternates back to the one before last", async () => {
-    const replies = await callChain(await connect(), [
+    const replies = await callChain(await connectInMemory(), [
       { kind: "step", content: "first option", answer: "  option A  " },
       { kind: "step", content: "second option", answer: "option B" },
       { kind: "step", content: "third option", answer: "option A" },
@@ -259,7 +245,7 @@ describe("answer-oscillation Nudge", () => {
   });
 
   it("does not fire for a new answer or a missing answer", async () => {
-    const connected = await connect();
+    const connected = await connectInMemory();
     const [, second] = await callChain(connected, [
       { kind: "step", content: "first option", answer: "A" },
       { kind: "step", content: "second option", answer: "B" },

@@ -5,12 +5,12 @@ import {
   buildFrozenEvaluationReport,
   computeEasyTaskCheck,
   computePilotNonInferiorityMargin,
-} from "../scoring.js";
+} from "../../eval/analysis/scoring.js";
 
-import { corpusCandidate, frozenFixtureManifest, manifestRows, runRow } from "./records.js";
+import { corpusCandidate, frozenFixtureManifest, manifestRows, runRow } from "./support/records.js";
 
-import type { CorpusCandidate, FrozenAnalysisManifest } from "../corpus.js";
-import type { EvalRunResult } from "../types.js";
+import type { CorpusCandidate, FrozenAnalysisManifest } from "../../eval/analysis/corpus.js";
+import type { EvalRunResult } from "../../eval/shared/schema.js";
 
 function row(
   taskId: string,

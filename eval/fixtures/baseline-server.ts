@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 
-import { BASELINE_TOOL_NAME } from "../types.js";
+import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
 const thoughtSchema = z.object({
   thought: z.string(),

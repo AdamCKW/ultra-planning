@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -14,12 +13,13 @@ import {
   selectPilotFilteredTasks,
   readCorpusCandidates,
   validateSourceArtifact,
-} from "../corpus.js";
+} from "../../eval/analysis/corpus.js";
 
-import { corpusCandidate, runRow } from "./records.js";
+import { corpusCandidate, runRow } from "./support/records.js";
+import { createTempDirectory } from "./support/temp-directory.js";
 
-import type { SourceArtifact } from "../corpus.js";
-import type { EvalRunResult } from "../types.js";
+import type { SourceArtifact } from "../../eval/analysis/corpus.js";
+import type { EvalRunResult } from "../../eval/shared/schema.js";
 
 function pilotRow(taskId: string, repeat: number, isCorrect: boolean): EvalRunResult {
   return runRow({ runId: "pilot-fixture", phase: "pilot", taskId, repeat, correct: isCorrect });
@@ -41,8 +41,8 @@ describe("corpus provenance and selection", () => {
   });
 
   it("imports candidates only after hashing the external artifact bytes and checking source categories", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "ultrathinking-corpus-"));
-    const localPath = path.join(directory, "source.jsonl");
+    await using directory = await createTempDirectory();
+    const localPath = path.join(directory.path, "source.jsonl");
     const contents = Buffer.from(
       `${JSON.stringify({
         id: "fixture-bbeh-1",
@@ -62,38 +62,34 @@ describe("corpus provenance and selection", () => {
       localPath,
     };
 
-    try {
-      await writeFile(localPath, contents);
-      await expect(readCorpusCandidates([artifact])).resolves.toMatchObject([
+    await writeFile(localPath, contents);
+    await expect(readCorpusCandidates([artifact])).resolves.toMatchObject([
+      {
+        id: "fixture-bbeh-1",
+        sourceId: "bbeh-mini",
+        sourceRevision: "c".repeat(40),
+        artifactSha256: artifact.sha256,
+      },
+    ]);
+    const wrongCategoryContents = Buffer.from(
+      `${JSON.stringify({
+        id: "wrong-category",
+        sourceTaskId: "fixture-task-2",
+        category: "math",
+        prompt: "Synthetic fixture prompt.",
+        expectedAnswer: "A",
+      })}\n`,
+      "utf8",
+    );
+    await writeFile(localPath, wrongCategoryContents);
+    await expect(
+      readCorpusCandidates([
         {
-          id: "fixture-bbeh-1",
-          sourceId: "bbeh-mini",
-          sourceRevision: "c".repeat(40),
-          artifactSha256: artifact.sha256,
+          ...artifact,
+          sha256: createHash("sha256").update(wrongCategoryContents).digest("hex"),
         },
-      ]);
-      const wrongCategoryContents = Buffer.from(
-        `${JSON.stringify({
-          id: "wrong-category",
-          sourceTaskId: "fixture-task-2",
-          category: "math",
-          prompt: "Synthetic fixture prompt.",
-          expectedAnswer: "A",
-        })}\n`,
-        "utf8",
-      );
-      await writeFile(localPath, wrongCategoryContents);
-      await expect(
-        readCorpusCandidates([
-          {
-            ...artifact,
-            sha256: createHash("sha256").update(wrongCategoryContents).digest("hex"),
-          },
-        ]),
-      ).rejects.toThrow(/category/i);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      ]),
+    ).rejects.toThrow(/category/i);
   });
 
   it("rejects floating revisions, hash mismatches, and unresolved contest-content rights", () => {

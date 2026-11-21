@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isBbehOfficialAnswerCorrect, gradeTaskAnswer } from "../graders.js";
+import { isBbehOfficialAnswerCorrect, gradeTaskAnswer } from "../../eval/grading/graders.js";
 
-import type { CodeSandboxConfig, SandboxExecutionResult } from "../code-sandbox.js";
+import type { CodeSandboxConfig, SandboxExecutionResult } from "../../eval/grading/code-sandbox.js";
 
 async function fixtureCodeExecutor(request: {
   code: string;

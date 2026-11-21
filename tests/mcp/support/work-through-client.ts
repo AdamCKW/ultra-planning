@@ -1,12 +1,11 @@
-import path from "node:path";
-
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { onTestFinished } from "vite-plus/test";
 
-import { createServer, TOOL_NAME, type ServerOptions } from "../server.js";
-import { NUDGE_MARKER } from "../thought.js";
+import { createServer, TOOL_NAME, type ServerOptions } from "../../../src/mcp/server.js";
+import { NUDGE_MARKER } from "../../../src/mcp/thought.js";
 
-import type { thoughtInputSchema } from "../thought.js";
+import type { thoughtInputSchema } from "../../../src/mcp/thought.js";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import type { z } from "zod";
 
@@ -19,18 +18,14 @@ interface WorkThroughReply {
   nudges: number;
 }
 
-export const serverCommand = {
-  command: process.execPath,
-  args: ["--import", "tsx", path.resolve(import.meta.dirname, "../index.ts")],
-};
-
 export async function connectInMemory(options?: ServerOptions): Promise<Client> {
+  const server = createServer(options);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test-client", version: "0.0.0" });
-  await Promise.all([
-    createServer(options).connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
+  onTestFinished(async () => {
+    await client.close();
+  });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return client;
 }
 
@@ -41,7 +36,7 @@ export async function callWorkThrough(
   const result = await client.callTool({ name: TOOL_NAME, arguments: { ...arguments_ } });
   const block = result.content[0];
   if (result.isError === true || block?.type !== "text") {
-    throw new Error(`${TOOL_NAME} should return one text block`);
+    throw new Error(`${TOOL_NAME} should return a text block first`);
   }
   const digestLine = block.text.slice(block.text.lastIndexOf("\n") + 1);
   if (!/^digest: [A-Za-z0-9_-]+$/.test(digestLine)) {

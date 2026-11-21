@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 
 import { z } from "zod";
 
-import { codeSandboxConfigSchema } from "./code-sandbox.js";
-import { jsonObjectSchema, parseJsonLines, parseWith, readJsonFile } from "./json.js";
-import { MAX_BUDGET_USD } from "./spend.js";
-import { conditionSchema, evalTaskSchema, phaseSchema, providerSchema } from "./types.js";
+import { codeSandboxConfigSchema } from "../grading/code-sandbox.js";
+import { jsonObjectSchema, parseJsonLines, parseWith, readJsonFile } from "../shared/json.js";
+import { conditionSchema, evalTaskSchema, phaseSchema, providerSchema } from "../shared/schema.js";
 
-import type { JsonValue } from "./json.js";
-import type { EvalTask } from "./types.js";
+import { MAX_BUDGET_USD } from "./spend.js";
+
+import type { JsonValue } from "../shared/json.js";
+import type { EvalTask } from "../shared/schema.js";
 
 const MAX_STEPS = 25;
 

@@ -3,18 +3,16 @@ import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 import { generateText, stepCountIs, type LanguageModel, type LanguageModelUsage } from "ai";
 import { z } from "zod";
 
-import { TOOL_NAME } from "../src/server.js";
-import { NUDGE_MARKER, thoughtInputSchema } from "../src/thought.js";
+import { TOOL_NAME } from "../../src/mcp/server.js";
+import { NUDGE_MARKER, thoughtInputSchema } from "../../src/mcp/thought.js";
+import { gradeTaskAnswer } from "../grading/graders.js";
+import { jsonValueSchema } from "../shared/json.js";
+import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
-import { gradeTaskAnswer } from "./graders.js";
-import { jsonValueSchema } from "./json.js";
 import { BudgetLimitError } from "./spend.js";
-import { BASELINE_TOOL_NAME } from "./types.js";
 
-import type { EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
-import type { TaskGrade } from "./graders.js";
-import type { JsonValue } from "./json.js";
-import type { BudgetLedger, BudgetSnapshot } from "./spend.js";
+import type { TaskGrade } from "../grading/graders.js";
+import type { JsonValue } from "../shared/json.js";
 import type {
   CheckTransition,
   Condition,
@@ -22,7 +20,9 @@ import type {
   EvalTask,
   StepLog,
   TokenUsage,
-} from "./types.js";
+} from "../shared/schema.js";
+import type { EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
+import type { BudgetLedger, BudgetSnapshot } from "./spend.js";
 import type { MCPClient } from "@ai-sdk/mcp";
 
 export interface ModelContext {
@@ -86,7 +86,7 @@ interface FormattedError {
   kind: string;
 }
 
-// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- accepts any thrown value; the `unknown` keyword is banned in this repo.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- JavaScript can throw any value.
 export function formatError<Thrown>(error: Thrown): FormattedError {
   return error instanceof Error
     ? { message: error.message, kind: error.name }
@@ -111,6 +111,8 @@ function observedCostUsd(usage: TokenUsage, slot: ModelSlot): number | null {
         1_000_000;
 }
 
+const REQUEST_FRAMING_TOKEN_ALLOWANCE = 2048;
+
 function estimateInputTokens(
   systemPrompt: string,
   taskPrompt: string,
@@ -124,10 +126,7 @@ function estimateInputTokens(
     toolDescriptions,
   });
   const serializedBytes = Buffer.byteLength(serializedRequest, "utf8");
-  // One token per serialized byte overestimates ordinary text while still
-  // allowing for compact or multilingual tokenization. The fixed allowance
-  // covers provider framing and hidden request metadata.
-  return serializedBytes + 2048;
+  return serializedBytes + REQUEST_FRAMING_TOKEN_ALLOWANCE;
 }
 
 function estimateRequestCostUsd(inputTokens: number, slot: ModelSlot): number {

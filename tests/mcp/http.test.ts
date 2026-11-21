@@ -2,14 +2,14 @@ import { request as httpRequest } from "node:http";
 import { connect as tcpConnect } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import { readHttpServerOptions, startHttpServer } from "../http.js";
-import { createServer } from "../server.js";
+import { createServer } from "../../src/mcp/server.js";
+import { readHttpServerOptions, startHttpServer } from "../../src/transport/http.js";
 
-import { callWorkThrough } from "./work-through-client.js";
+import { callWorkThrough } from "./support/work-through-client.js";
 
-import type { RunningHttpServer } from "../http.js";
+import type { RunningHttpServer } from "../../src/transport/http.js";
 
 async function postStatus(endpoint: URL, headers: Record<string, string>): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -54,20 +54,16 @@ async function rawPostStatus(endpoint: URL, head: string): Promise<number> {
 }
 
 describe("Streamable HTTP server", () => {
-  let running: RunningHttpServer | undefined;
-
   async function start(route = "/mcp"): Promise<RunningHttpServer> {
-    running = await startHttpServer(
+    const running = await startHttpServer(
       { host: "127.0.0.1", port: 0, route, allowedOriginHostnames: ["trusted.example"] },
       createServer,
     );
+    onTestFinished(async () => {
+      await running.close();
+    });
     return running;
   }
-
-  afterEach(async () => {
-    await running?.close();
-    running = undefined;
-  });
 
   it("defaults to loopback, /mcp, port 3000, and localhost-class Origin hosts", () => {
     expect(readHttpServerOptions({})).toEqual({
@@ -83,13 +79,13 @@ describe("Streamable HTTP server", () => {
       readHttpServerOptions({
         ULTRATHINKING_HTTP_HOST: "0.0.0.0",
         ULTRATHINKING_HTTP_PORT: "8443",
-        ULTRATHINKING_HTTP_ROUTE: "/ultrathinking/mcp",
+        ULTRATHINKING_HTTP_ROUTE: "/custom/mcp",
         ULTRATHINKING_ALLOWED_ORIGIN_HOSTNAMES: "chat.example, claude.example",
       }),
     ).toEqual({
       host: "0.0.0.0",
       port: 8443,
-      route: "/ultrathinking/mcp",
+      route: "/custom/mcp",
       allowedOriginHostnames: ["chat.example", "claude.example"],
     });
   });
@@ -113,7 +109,7 @@ describe("Streamable HTTP server", () => {
     }
   });
 
-  it("rejects an explicitly empty Origin while allowing the absent Origin above", async () => {
+  it("rejects an explicitly empty Origin", async () => {
     const server = await start();
 
     const response = await fetch(server.endpoint, {

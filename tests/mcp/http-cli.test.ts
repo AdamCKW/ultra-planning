@@ -1,10 +1,13 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer as createTcpServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
-import { callChain, serverCommand } from "./work-through-client.js";
+import { serverCommand } from "../support/server-command.js";
+
+import { callWorkThrough } from "./support/work-through-client.js";
 
 async function findAvailablePort(): Promise<number> {
   const server = createTcpServer();
@@ -64,19 +67,8 @@ async function waitForStartup(
   });
 }
 
-async function waitForExit(child: ReturnType<typeof spawn>): Promise<void> {
-  if (child.exitCode !== null) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    child.once("exit", () => {
-      resolve();
-    });
-  });
-}
-
 describe("CLI over Streamable HTTP", () => {
-  it("starts HTTP only when explicitly selected and keeps diagnostics on stderr", async () => {
+  it("serves the configured HTTP endpoint and keeps diagnostics on stderr", async () => {
     const port = await findAvailablePort();
     const child = spawn(serverCommand.command, [...serverCommand.args, "--transport", "http"], {
       env: {
@@ -87,6 +79,14 @@ describe("CLI over Streamable HTTP", () => {
         ULTRATHINKING_SOFT_CAP_THRESHOLD: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
+    });
+    onTestFinished(async () => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+        return;
+      }
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
     });
     let stderr = "";
     let stdout = "";
@@ -100,27 +100,21 @@ describe("CLI over Streamable HTTP", () => {
     });
 
     const client = new Client({ name: "http-cli-test-client", version: "1.0.0" });
-    let isConnected = false;
-    try {
-      await waitForStartup(child, () => stderr);
-      const endpoint = new URL(`http://127.0.0.1:${String(port)}/custom/mcp`);
-      const transport = new StreamableHTTPClientTransport(endpoint);
-      await client.connect(transport);
-      isConnected = true;
+    onTestFinished(async () => {
+      await client.close();
+    });
 
-      const [reply] = await callChain(client, [
-        { kind: "step", content: "explicit HTTP selection" },
-      ]);
+    await waitForStartup(child, () => stderr);
+    const endpoint = new URL(`http://127.0.0.1:${String(port)}/custom/mcp`);
+    await client.connect(new StreamableHTTPClientTransport(endpoint));
 
-      expect(reply?.nudges).toBe(1);
-      expect(stderr).toContain("http://127.0.0.1:");
-      expect(stdout).toBe("");
-    } finally {
-      if (isConnected) {
-        await client.close();
-      }
-      child.kill("SIGTERM");
-      await waitForExit(child);
-    }
+    const reply = await callWorkThrough(client, {
+      kind: "step",
+      content: "explicit HTTP selection",
+    });
+
+    expect(reply.nudges).toBe(1);
+    expect(stderr).toContain(endpoint.href);
+    expect(stdout).toBe("");
   });
 });

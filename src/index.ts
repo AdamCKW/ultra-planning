@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
-import { readHttpServerOptions, startHttpServer } from "./http.js";
-import { createServer, readServerOptions } from "./server.js";
+import { createServer, readServerOptions } from "./mcp/server.js";
+import { readHttpServerOptions, startHttpServer } from "./transport/http.js";
 
 type TransportMode = "stdio" | "http";
 
@@ -57,7 +57,6 @@ async function start(): Promise<void> {
   const createConfiguredServer = (): ReturnType<typeof createServer> => createServer(serverOptions);
   if (transport === "stdio") {
     const handle = serveStdio(createConfiguredServer);
-    // stdout carries the MCP protocol; log to stderr only.
     console.error("MCP server running on stdio");
     onSignals(async () => {
       await handle.close();

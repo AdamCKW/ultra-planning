@@ -4,5 +4,5 @@
     "rootDir": ".",
     "noEmit": true
   },
-  "include": ["eval/**/*.ts"]
+  "include": ["eval/**/*.ts", "tests/eval/**/*.ts"]
 }

@@ -1,13 +1,14 @@
+import { compareStrings } from "../shared/utilities.js";
+
 import {
   FROZEN_POLICY,
   isFrozenAnalysisManifestValid,
   isNoMcpPilotRow,
   POLICY_RULES,
 } from "./corpus.js";
-import { compareStrings } from "./utilities.js";
 
+import type { Condition, EvalRunResult } from "../shared/schema.js";
 import type { FrozenAnalysisManifest, FrozenPilotMargin, FrozenTaskReference } from "./corpus.js";
-import type { Condition, EvalRunResult } from "./types.js";
 
 type ComparisonPurpose = "superiority" | "non-inferiority";
 export type ComparisonStatus = "superior" | "non-inferior" | "regression" | "inconclusive";

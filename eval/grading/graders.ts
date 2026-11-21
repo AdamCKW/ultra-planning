@@ -2,8 +2,8 @@ import { z } from "zod";
 
 import { gradeCodeCandidate } from "./code-sandbox.js";
 
+import type { EvalTask } from "../shared/schema.js";
 import type { CodeExecutor, CodeSandboxConfig } from "./code-sandbox.js";
-import type { EvalTask } from "./types.js";
 
 type GradableTask = Pick<EvalTask, "graderId" | "expectedAnswer" | "graderData">;
 
@@ -191,9 +191,7 @@ function isOfficialBbehFuzzyMatch(prediction: string, reference: string): boolea
   return prediction.endsWith("?") && prediction.slice(0, -1) === reference;
 }
 
-/**
-Faithful TypeScript port of google-deepmind/bbeh/bbeh/evaluate.py at BBEH_EVALUATOR_REVISION.
-*/
+/** Matches bbeh/evaluate.py at BBEH_EVALUATOR_REVISION. */
 export function isBbehOfficialAnswerCorrect(sample: string, reference: string): boolean {
   let prediction = extractOfficialBbehAnswer(sample.trim()).toLocaleLowerCase("en-US");
   prediction = prediction.replaceAll(", ", ",").replaceAll("**", "");
@@ -247,22 +245,22 @@ function parseCalendarSlot(value: string): CalendarSlot | null {
   return end <= start ? null : { day: match[1].slice(0, 3).toLocaleLowerCase("en-US"), start, end };
 }
 
-/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the grader input contracts explicit. */
+const travelMinutesByDestinationSchema = z.record(z.string(), z.number().int().nonnegative());
+const meetingConstraintSchema = z.object({
+  id: z.string().min(1),
+  location: z.string().min(1),
+  durationMinutes: z.number().int().positive(),
+  earliestStart: z.number().int().min(0).max(1439),
+  latestEnd: z.number().int().min(1).max(1440),
+});
+
 const meetingConstraintsSchema = z
   .object({
     dayStart: z.number().int().min(0).max(1439),
     dayEnd: z.number().int().min(1).max(1440),
     startLocation: z.string().min(1),
-    travelMinutes: z.record(z.string(), z.record(z.string(), z.number().int().nonnegative())),
-    meetings: z.array(
-      z.object({
-        id: z.string().min(1),
-        location: z.string().min(1),
-        durationMinutes: z.number().int().positive(),
-        earliestStart: z.number().int().min(0).max(1439),
-        latestEnd: z.number().int().min(1).max(1440),
-      }),
-    ),
+    travelMinutes: z.record(z.string(), travelMinutesByDestinationSchema),
+    meetings: z.array(meetingConstraintSchema),
     targetMeetingCount: z.number().int().nonnegative(),
   })
   .strict();
@@ -276,10 +274,11 @@ const meetingScheduleSchema = z.array(
     })
     .strict(),
 );
+const codeTestSchema = z.object({ input: z.string(), expectedOutput: z.string() }).strict();
+
 const codeGraderDataSchema = z.object({
-  tests: z.array(z.object({ input: z.string(), expectedOutput: z.string() }).strict()).min(1),
+  tests: z.array(codeTestSchema).min(1),
 });
-/* oxlint-enable unicorn/max-nested-calls */
 
 type MeetingConstraints = z.infer<typeof meetingConstraintsSchema>;
 type MeetingSchedule = z.infer<typeof meetingScheduleSchema>;

@@ -1,16 +1,16 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vite-plus/test";
 
-import { TOOL_NAME } from "../../src/server.js";
-import { createFixtureModel, textAnswer, toolCall } from "../fixtures/model.js";
-import { nudgeFixtureServer } from "../fixtures/servers.js";
-import { runEvaluation } from "../runner.js";
-import { MemoryBudgetLedger } from "../spend.js";
+import { createFixtureModel, textAnswer, toolCall } from "../../eval/fixtures/model.js";
+import { nudgeFixtureServer } from "../../eval/fixtures/servers.js";
+import { runEvaluation } from "../../eval/run/runner.js";
+import { MemoryBudgetLedger } from "../../eval/run/spend.js";
+import { TOOL_NAME } from "../../src/mcp/server.js";
 
-import { evaluationConfig, fixtureSlot } from "./records.js";
+import { evaluationConfig, fixtureSlot } from "./support/records.js";
 
-import type { ModelSlot } from "../config.js";
-import type { EvalTask } from "../types.js";
+import type { ModelSlot } from "../../eval/run/config.js";
+import type { EvalTask } from "../../eval/shared/schema.js";
 
 const task: EvalTask = {
   id: "fixture-math-1",

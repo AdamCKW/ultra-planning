@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import { jsonValueSchema } from "./json.js";
+import { jsonValueSchema } from "../shared/json.js";
 
 export const MAX_BUDGET_USD = 9.5;
 

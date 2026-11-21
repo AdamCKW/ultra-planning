@@ -1,16 +1,16 @@
-import { serverCommand } from "../../src/__tests__/work-through-client.js";
-import { CORPUS_SOURCES, createFrozenAnalysisManifest } from "../corpus.js";
-import { baselineFixtureServer } from "../fixtures/servers.js";
-import { CONDITIONS, EASY_CONDITIONS } from "../types.js";
+import { CORPUS_SOURCES, createFrozenAnalysisManifest } from "../../../eval/analysis/corpus.js";
+import { baselineFixtureServer } from "../../../eval/fixtures/servers.js";
+import { CONDITIONS, EASY_CONDITIONS } from "../../../eval/shared/schema.js";
+import { serverCommand } from "../../support/server-command.js";
 
-import type { EvaluationConfig, ModelSlot } from "../config.js";
 import type {
   CorpusCandidate,
   CorpusSourceId,
   FrozenAnalysisManifest,
   FrozenPilotMargin,
-} from "../corpus.js";
-import type { Condition, EvalRunResult } from "../types.js";
+} from "../../../eval/analysis/corpus.js";
+import type { EvaluationConfig, ModelSlot } from "../../../eval/run/config.js";
+import type { Condition, EvalRunResult } from "../../../eval/shared/schema.js";
 
 export const fixtureSlot: ModelSlot = {
   id: "fixture-model",

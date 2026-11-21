@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
-import { BBEH_EVALUATOR_REVISION } from "./graders.js";
-import { parseJsonLines } from "./json.js";
-import { evalTaskSchema, graderIdSchema } from "./types.js";
-import { compareStrings, sha256 } from "./utilities.js";
+import { BBEH_EVALUATOR_REVISION } from "../grading/graders.js";
+import { parseJsonLines } from "../shared/json.js";
+import { evalTaskSchema, graderIdSchema } from "../shared/schema.js";
+import { compareStrings, sha256 } from "../shared/utilities.js";
 
-import type { JsonValue } from "./json.js";
-import type { EvalRunResult } from "./types.js";
+import type { JsonValue } from "../shared/json.js";
+import type { EvalRunResult } from "../shared/schema.js";
 
 const CORPUS_CATEGORIES = ["math", "logic", "planning", "code", "easy"] as const;
 const categorySchema = z.enum(CORPUS_CATEGORIES);
@@ -288,7 +288,8 @@ const frozenPolicySchema = z
   })
   .strict();
 
-/* oxlint-disable unicorn/max-nested-calls -- nested Zod schemas make the external JSON contract explicit. */
+const taskIdsByModelSlotSchema = z.record(z.string(), z.array(z.string()));
+
 export const frozenAnalysisManifestSchema = z
   .object({
     version: z.literal(1),
@@ -306,7 +307,7 @@ export const frozenAnalysisManifestSchema = z
     easyModelSlots: z.array(z.string()),
     localModelSlot: z.string().nullable(),
     pilotMargins: z.array(frozenPilotMarginSchema),
-    taskIdsByModelSlot: z.record(z.string(), z.array(z.string())),
+    taskIdsByModelSlot: taskIdsByModelSlotSchema,
     expectedRepeatsByModelSlot: z.record(z.string(), z.number().int().positive()),
     easyRepeatsByModelSlot: z.record(z.string(), z.literal(FROZEN_POLICY.easyRepeats)),
     readyForScoredRun: z.boolean(),
@@ -316,7 +317,6 @@ export const frozenAnalysisManifestSchema = z
     sha256: z.string(),
   })
   .strict();
-/* oxlint-enable unicorn/max-nested-calls */
 export type FrozenAnalysisManifest = z.infer<typeof frozenAnalysisManifestSchema>;
 
 interface PilotFilterOptions {
