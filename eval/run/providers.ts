@@ -1,11 +1,47 @@
 import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI, openai } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { z } from "zod";
 
-import type { ModelSlot } from "./config.js";
+import type { ApiModelSlot, ChatGPTPlanSlot, ModelSlot } from "./config.js";
 import type { LanguageModel } from "ai";
 
-function credentialFor(slot: ModelSlot): string | undefined {
+const OPENAI_API = "https://api.openai.com/v1";
+const chatGPTModel = z.object({ slug: z.string(), visibility: z.string().optional() });
+const chatGPTModelCatalog = z.object({ models: z.array(chatGPTModel) });
+
+export async function openChatGPTPlan(
+  accessToken: string,
+  slots: readonly ChatGPTPlanSlot[],
+  fetchOpenAI: typeof fetch = fetch,
+): Promise<(slot: ChatGPTPlanSlot) => LanguageModel> {
+  const response = await fetchOpenAI(`${OPENAI_API}/models`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    throw new Error(`ChatGPT plan model lookup failed with HTTP ${String(response.status)}.`);
+  }
+  const catalog = chatGPTModelCatalog.parse(await response.json());
+  const available = new Set(
+    catalog.models.filter(({ visibility }) => visibility === "list").map(({ slug }) => slug),
+  );
+  for (const { model } of slots) {
+    if (!available.has(model)) {
+      throw new Error(`The connected ChatGPT account does not list ${model} for plan usage.`);
+    }
+  }
+
+  const provider = createOpenAI({
+    apiKey: accessToken,
+    baseURL: OPENAI_API,
+    fetch: async (input, init) => await fetchOpenAI(input, { ...init, redirect: "error" }),
+  });
+  return (slot) => provider.responses(slot.model);
+}
+
+function credentialFor(slot: ApiModelSlot): string | undefined {
   if (slot.credentialEnv === undefined) return undefined;
   const credential = process.env[slot.credentialEnv];
   if (credential === undefined || credential.length === 0) {
@@ -17,6 +53,9 @@ function credentialFor(slot: ModelSlot): string | undefined {
 }
 
 export function createProviderModel(slot: ModelSlot): LanguageModel {
+  if (slot.provider === "openai-chatgpt-plan") {
+    throw new Error("ChatGPT plan slots require a local run with --chatgpt-plan.");
+  }
   if (slot.provider === "fixture") {
     throw new Error("The fixture provider is available only to deterministic local tests.");
   }

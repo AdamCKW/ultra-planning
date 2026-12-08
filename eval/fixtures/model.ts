@@ -7,6 +7,7 @@ import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
 import type { EvaluationConfig, ModelSlot } from "../run/config.js";
 import type { ModelContext } from "../run/runner.js";
+import type { EvalTask } from "../shared/schema.js";
 
 type FixtureResponse = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
 const openedInvestigation = z.object({ investigation: z.object({ id: z.uuid() }) });
@@ -42,16 +43,32 @@ export function toolCall(
   ]);
 }
 
+function initialUltraAnswer(task: EvalTask): string {
+  const check = task.revisionCheck;
+  if (check === undefined) return task.expectedAnswer;
+  const { minimum, maximum, multipleOf } = check;
+  if (minimum !== undefined) {
+    if (multipleOf !== undefined && minimum % multipleOf !== 0) return String(minimum);
+    return (BigInt(minimum) - 1n).toString();
+  }
+  if (maximum !== undefined) return (BigInt(maximum) + 1n).toString();
+  return multipleOf !== undefined && multipleOf > 1 ? "1" : "1/2";
+}
+
 export function createFixtureModel(
   _slot: ModelSlot,
   context: ModelContext,
   scenario?: EvaluationConfig["fixtureScenario"],
 ): MockLanguageModelV4 {
   const answer = context.task.expectedAnswer;
-  const investigates = scenario === "investigation" && context.condition === "ultrathinking";
+  const { condition, task } = context;
+  const hasRevision =
+    condition === "ultrathinking-revision" || condition === "ultrathinking-second-pass";
+  const investigates =
+    scenario === "investigation" && (condition === "ultrathinking" || hasRevision);
   let script: FixtureResponse[];
 
-  switch (context.condition) {
+  switch (condition) {
     case "no-mcp": {
       script = [textAnswer(answer)];
       break;
@@ -71,7 +88,9 @@ export function createFixtureModel(
       ];
       break;
     }
-    case "ultrathinking": {
+    case "ultrathinking":
+    case "ultrathinking-revision":
+    case "ultrathinking-second-pass": {
       script = [
         investigates
           ? toolCall(INVESTIGATION_TOOL_NAME, {
@@ -84,8 +103,9 @@ export function createFixtureModel(
               content: "Independently recompute the sum.",
               answer: "5",
             }),
-        textAnswer(answer),
+        textAnswer(hasRevision ? initialUltraAnswer(task) : answer),
       ];
+      if (hasRevision) script.push(textAnswer(answer));
       break;
     }
   }
@@ -94,7 +114,7 @@ export function createFixtureModel(
     provider: "fixture",
     modelId: "fixture-model-v1",
     doGenerate: async ({ prompt }) => {
-      if (investigates && script.length === 1) {
+      if (investigates && script.length === (hasRevision ? 2 : 1)) {
         const messages = prompt.filter((message) => message.role === "tool");
         const parts = messages.flatMap((message) => message.content);
         const results = parts.filter((part) => part.type === "tool-result");

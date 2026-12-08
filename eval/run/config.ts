@@ -43,21 +43,33 @@ function isLocalModelEndpoint(baseURL: string | undefined): boolean {
   );
 }
 
+const modelFields = {
+  id: z.string().min(1),
+  model: z.string().min(1),
+  repeats: z.number().int().positive(),
+};
+
+const apiModelSchema = z.strictObject({
+  ...modelFields,
+  provider: providerSchema.exclude(["openai-chatgpt-plan"]),
+  inputUsdPerMillion: z.number().nonnegative(),
+  outputUsdPerMillion: z.number().nonnegative(),
+  maxOutputTokens: z.number().int().positive(),
+  baseURL: z.url().optional(),
+  credentialEnv: z.string().min(1).optional(),
+  providerOptions: z.record(z.string(), jsonObjectSchema).optional(),
+});
+
+const chatGPTPlanModelSchema = z.strictObject({
+  ...modelFields,
+  provider: z.literal("openai-chatgpt-plan"),
+  reasoningEffort: z.enum(["none", "low", "medium", "high", "xhigh", "max"]),
+});
+
 const modelSchema = z
-  .object({
-    id: z.string().min(1),
-    provider: providerSchema,
-    model: z.string().min(1),
-    inputUsdPerMillion: z.number().nonnegative(),
-    outputUsdPerMillion: z.number().nonnegative(),
-    maxOutputTokens: z.number().int().positive(),
-    repeats: z.number().int().positive(),
-    baseURL: z.url().optional(),
-    credentialEnv: z.string().min(1).optional(),
-    providerOptions: z.record(z.string(), jsonObjectSchema).optional(),
-  })
-  .strict()
+  .discriminatedUnion("provider", [apiModelSchema, chatGPTPlanModelSchema])
   .superRefine((model, context) => {
+    if (model.provider === "openai-chatgpt-plan") return;
     if (model.provider === "openai-compatible" && model.baseURL === undefined) {
       context.addIssue({ code: "custom", message: "openai-compatible slots require baseURL." });
     }
@@ -76,6 +88,8 @@ const modelSchema = z
     }
   });
 export type ModelSlot = z.infer<typeof modelSchema>;
+export type ChatGPTPlanSlot = z.infer<typeof chatGPTPlanModelSchema>;
+export type ApiModelSlot = z.infer<typeof apiModelSchema>;
 
 const configSchema = z
   .object({
@@ -87,6 +101,7 @@ const configSchema = z
     conditions: z.array(conditionSchema).min(1),
     models: z.array(modelSchema).min(1),
     taskFile: z.string().min(1),
+    reserveFinalAnswer: z.boolean().optional(),
     maxSteps: z.number().int().min(1).max(MAX_STEPS),
     budgetLimitUsd: z.number().positive().max(MAX_BUDGET_USD),
     baselineServer: baselineServerSchema,

@@ -6,7 +6,7 @@ import { jsonObjectSchema } from "../shared/json.js";
 
 import { gradeCodeCandidate } from "./code-sandbox.js";
 
-import type { EvalTask } from "../shared/schema.js";
+import type { EvalTask, RevisionCheck } from "../shared/schema.js";
 import type { CodeExecutor, CodeSandboxConfig } from "./code-sandbox.js";
 
 type GradableTask = Pick<EvalTask, "graderId" | "expectedAnswer" | "graderData">;
@@ -129,6 +129,52 @@ function parseRational(value: string): Rational | null {
   const denominator = 10n ** BigInt(fractionDigits.length);
   const numerator = BigInt(`${decimal[2]}${fractionDigits}`) * sign;
   return rational(numerator, denominator);
+}
+
+type RevisionCheckResult =
+  | { status: "pass" }
+  | { status: "fail" | "inconclusive"; evidence: string };
+
+export function checkRevisionAnswer(check: RevisionCheck, candidate: string): RevisionCheckResult {
+  const final = finalAnswer(candidate);
+  const value = final
+    ?.replace(/\.$/, "")
+    .replace(/^\*\*(.+)\*\*$/, "$1")
+    .trim();
+  const parsed =
+    value === undefined ||
+    /\\text\{/.test(value) ||
+    (value.includes(",") && !/^\$?-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\$?$/.test(value))
+      ? null
+      : parseRational(value);
+  if (parsed === null) {
+    return {
+      status: "inconclusive",
+      evidence: "Could not extract a supported numeric answer.",
+    };
+  }
+  if (parsed.denominator !== 1n) {
+    return {
+      status: "fail",
+      evidence: `The answer ${parsed.numerator.toString()}/${parsed.denominator.toString()} must be an integer.`,
+    };
+  }
+
+  const answer = parsed.numerator;
+  const { minimum, maximum, multipleOf } = check;
+  const violations: string[] = [];
+  if (minimum !== undefined && answer < BigInt(minimum)) {
+    violations.push(`The answer is ${answer.toString()}, below the minimum of ${String(minimum)}.`);
+  }
+  if (maximum !== undefined && answer > BigInt(maximum)) {
+    violations.push(`The answer is ${answer.toString()}, above the maximum of ${String(maximum)}.`);
+  }
+  if (multipleOf !== undefined && answer % BigInt(multipleOf) !== 0n) {
+    violations.push(`${answer.toString()} is not a multiple of ${String(multipleOf)}.`);
+  }
+  return violations.length === 0
+    ? { status: "pass" }
+    : { status: "fail", evidence: violations.join(" ") };
 }
 
 function isSameRational(left: Rational, right: Rational): boolean {
@@ -342,6 +388,41 @@ function validMeetingCount(schedule: MeetingSchedule, constraints: MeetingConstr
   return validCount;
 }
 
+function isValidMeetingSchedule(
+  schedule: MeetingSchedule,
+  constraints: MeetingConstraints,
+): boolean {
+  if (schedule.length !== constraints.targetMeetingCount) return false;
+  const byId = new Map(constraints.meetings.map((meeting) => [meeting.id, meeting]));
+  const scheduled = new Set<string>();
+  let previousEnd = constraints.dayStart;
+  let previousLocation = constraints.startLocation;
+  for (const item of schedule) {
+    const meeting = byId.get(item.meetingId);
+    if (meeting === undefined || scheduled.has(item.meetingId)) return false;
+    const travel =
+      previousLocation === meeting.location
+        ? 0
+        : constraints.travelMinutes[previousLocation]?.[meeting.location];
+    if (travel === undefined) return false;
+    const hasRoomForTravel = item.startMinute >= previousEnd + travel;
+    const isInsideWindow =
+      item.startMinute >= meeting.earliestStart && item.endMinute <= meeting.latestEnd;
+    const hasDuration = item.endMinute - item.startMinute >= meeting.durationMinutes;
+    if (!(
+      hasRoomForTravel &&
+      isInsideWindow &&
+      hasDuration &&
+      item.endMinute <= constraints.dayEnd
+    ))
+      return false;
+    scheduled.add(item.meetingId);
+    previousEnd = item.endMinute;
+    previousLocation = meeting.location;
+  }
+  return true;
+}
+
 function ungraded(reason: string): TaskGrade {
   return { status: "ungraded", correct: null, reason };
 }
@@ -417,6 +498,17 @@ export async function gradeTaskAnswer(
         : graded(
             validMeetingCount(schedule, constraints) === constraints.targetMeetingCount,
             "Meeting plans are checked for travel, windows, durations, conflicts and gold valid-meeting count.",
+          );
+    }
+    case "natural-plan-meeting-v2": {
+      const constraints = parseMeetingConstraints(task.graderData);
+      if (constraints === null) return ungraded("Meeting constraints are missing or unsupported.");
+      const schedule = parseMeetingSchedule(answer);
+      return schedule === null
+        ? graded(false, "Answer must contain a schedule in the requested JSON format.")
+        : graded(
+            isValidMeetingSchedule(schedule, constraints),
+            "Every meeting must satisfy travel, availability, minimum duration, and scheduling constraints. The total must match the gold count.",
           );
     }
     case "code-sandbox-v1": {

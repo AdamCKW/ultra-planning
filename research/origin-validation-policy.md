@@ -1,6 +1,6 @@
 # Streamable HTTP Origin validation: requirements and SDK behavior
 
-Research for `.scratch/better-thinking-mcp/issues/11-origin-validation-policy.md`.
+Research for the Streamable HTTP Origin validation policy.
 Researched 2026-11-06 against the MCP 2026-07-28 specification and the TypeScript SDK v2.4.0 docs/source. This records facts and inferences; it does not choose the server's policy.
 
 ## MCP specification
@@ -25,4 +25,4 @@ Researched 2026-11-06 against the MCP 2026-07-28 specification and the TypeScrip
 
 ## Decision pointer
 
-The policy decision is recorded in [Streamable HTTP Origin validation policy](../.scratch/better-thinking-mcp/issues/11-origin-validation-policy.md). Deployment-specific browser-caller hostnames, whether the SDK helper needs an application-level check for strict serialized-Origin syntax, and the exact middleware wiring remain implementation details for the final spec.
+The current policy is documented in [Streamable HTTP request checks](../docs/streamable-http.md#request-checks), and the checks run before MCP request handling in [the HTTP transport](../src/transport/http.ts).

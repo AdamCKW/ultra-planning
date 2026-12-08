@@ -395,17 +395,16 @@ export function computePilotNonInferiorityMargin(
 function totalTokens(row: EvalRunResult): number | null {
   if (row.steps.length === 0) return null;
   let total = 0;
-  let hasUsage = false;
   for (const step of row.steps) {
     if (step.usage.totalTokens !== null) {
       total += step.usage.totalTokens;
-      hasUsage = true;
     } else if (step.usage.inputTokens !== null && step.usage.outputTokens !== null) {
       total += step.usage.inputTokens + step.usage.outputTokens;
-      hasUsage = true;
+    } else {
+      return null;
     }
   }
-  return hasUsage ? total : null;
+  return total;
 }
 
 function median(values: readonly number[]): number | null {

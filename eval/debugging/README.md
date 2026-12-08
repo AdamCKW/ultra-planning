@@ -21,7 +21,7 @@ node --import tsx eval/debugging/reproduce.ts "$cases"
 ## Check the workflow offline
 
 ```sh
-pnpm exec vp test tests/eval/debugging.test.ts tests/eval/graders.test.ts
+pnpm exec vp test tests/eval/debugging/debugging.test.ts tests/eval/grading/graders.test.ts
 node --import tsx eval/cli.ts --config eval/debugging/run.json --fixture
 ```
 

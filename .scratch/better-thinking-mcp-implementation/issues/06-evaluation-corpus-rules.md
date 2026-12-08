@@ -2,11 +2,9 @@
 
 **What to build:** An evaluator can select, grade and analyze the agreed task categories and easy tasks under explicit reproducible rules.
 
-**Blocked by:** 05: Run a reproducible evaluation task across Conditions.
-
 Status: needs-info
 
-Source: [Ultrathinking v1 specification](../../better-thinking-mcp/spec.md).
+Source: [Evaluation workflow](../../../eval/README.md); [evaluation research](../../../research/cheap-eval.md).
 
 - [ ] Prepare about 300 candidate tasks with provenance and license checks across competition math, BBEH mini logic, NATURAL PLAN calendar/meeting and hard LiveCodeBench v6; recheck planning labels.
 - [x] Support selection of 160 mixed-outcome pilot-filtered tasks, 40 per category, and the local-slot GSM8K-Platinum math substitution.

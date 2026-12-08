@@ -14,6 +14,36 @@ The fixture writes `eval/fixtures/out/fixture-results.jsonl`, a manifest beside 
 
 The local checks cover all Conditions, repeats, successful and incorrect answers, provider failure, the 25-step cap, estimate reservation and budget exhaustion, tool counts, check transitions, Nudge counts, step usage, durable spend carry-over and manifest/results writing. They make no paid provider requests.
 
+## Answer revision experiment
+
+The [Luna planning comparison](luna/README.md) provides a larger paired `no-mcp` and `ultrathinking` corpus. The answer revision experiment below measures the extra revision conditions.
+
+The [GPT-6 Luna run configuration](revision/run.luna.json) compares four Conditions on the same [scenario file](revision/tasks.jsonl).
+
+| Condition                   | Behavior after the first answer                                                                                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-mcp`                    | Grade the first answer. The model receives no MCP tool definitions in this Condition.                                                                                                                      |
+| `ultrathinking`             | Grade the first answer.                                                                                                                                                                                    |
+| `ultrathinking-revision`    | Give the model one more request if its answer violates a declared integer constraint. Include the violation in the request. Keep the first answer if the replacement fails the check or cannot be checked. |
+| `ultrathinking-second-pass` | Give the model one more request to reconsider the first answer without check feedback.                                                                                                                     |
+
+Use `no-mcp` as the control for measuring the effect of offering Ultra Planning. Pair results by task, model slot, and repeat. Check the tool-call records separately for evidence that the model used the MCP server. See the [recorded Luna comparison](../research/luna-revision-eval.md).
+
+Derive each `revisionCheck` from the task prompt. An `integer-constraints` check accepts optional inclusive `minimum` and `maximum` bounds and an optional positive `multipleOf`. Passing a check can leave the answer incorrect. The grader uses the answer key after the revision decision.
+
+Both extra passes share the run's step limit, and each uses one model request without tools. API runs also charge the extra pass to the same spend ledger. The result's `revision` field records the first answer, the outcome, and the correctness transition when both answers were graded. Use the per-step token counts and `wallTimeMs` to compare resource use. The ungated Condition measures ordinary reconsideration, so it may make more requests across the same tasks.
+
+Run locally to use your ChatGPT plan. Build the MCP server and start the eval. If Ultra Planning needs to connect your account, follow the browser link to authorize it.
+
+```sh
+pnpm build
+pnpm eval -- --config eval/revision/run.luna.json --chatgpt-plan
+```
+
+The configuration requests GPT-6 Luna with reasoning effort set to `none` and Standard processing. The runner verifies that Luna appears in your connected account's model list before dispatching an eval request. It uses the plan's allowance and records token usage where available. The preview has no per-request output cap. The local `maxSteps` still limits model requests per task and Condition. A provider policy block records a failed trial and skips the remaining trials for that task; any other failed trial stops the run without saving the failed row, so `--resume` retries it. Read the [ChatGPT plan usage research](../research/chatgpt-subscription-evals.md) for eligibility, consent, and CI restrictions.
+
+Ultra Planning reuses the authorized account across runs. It stores the session in the owner's local configuration directory and renews access as needed. It sends task prompts and any tool results for those tasks to OpenAI. Run results contain the prompts and answers and stay in the configured output directory. Manage plan usage or revoke access in [ChatGPT settings](https://chatgpt.com/settings/usage). See the [OpenAI privacy policy](https://openai.com/policies/privacy-policy/).
+
 ## Live run
 
 Create a JSON config and JSONL task file, then invoke the CLI explicitly with `--execute`. The flag prevents an ordinary config from making model calls by accident. Provider credentials are read from environment variables; config values should contain only the variable name in `credentialEnv`.

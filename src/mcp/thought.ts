@@ -3,10 +3,23 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 
 export const thoughtInputSchema = z.object({
-  kind: z.enum(["plan", "step", "check", "final"]),
-  content: z.string().min(1),
-  answer: z.string().optional(),
-  digest: z.string().optional(),
+  kind: z
+    .enum(["plan", "step", "check", "final"])
+    .describe("Choose the kind that fits the work at hand."),
+  content: z
+    .string()
+    .min(1)
+    .describe("Write the shortest useful Thought: an approach, next step, or specific check."),
+  answer: z
+    .string()
+    .optional()
+    .describe(
+      "Include your candidate answer to track when it stays the same or returns to an earlier answer.",
+    ),
+  digest: z
+    .string()
+    .optional()
+    .describe("Pass the digest from the previous call to continue Nudge tracking."),
 });
 type ThoughtInput = z.infer<typeof thoughtInputSchema>;
 type ThoughtKind = ThoughtInput["kind"];
@@ -36,17 +49,19 @@ export const DEFAULT_SOFT_CAP_THRESHOLD = 10;
 export const NUDGE_MARKER = "[Nudge]";
 
 const guidance: Record<ThoughtKind, string> = {
-  plan: "Outline an approach if one helps; start with the part most likely to decide the answer.",
-  step: "Work on the next useful part; carry forward relevant results.",
+  plan: "If a plan helps, start with the part most likely to decide the answer.",
+  step: "Use relevant results so far to work through the next step.",
   check:
-    "Verify by re-solving independently; only change your answer if you find a concrete, specific error.",
-  final: "Mark the work complete. Then give the user your answer.",
+    "Verify by re-solving independently; only change your answer if you find a concrete, specific error. The tool gives guidance without verifying your Check.",
+  final: "Give the user your answer now.",
 };
 
-const softCapNudge = `${NUDGE_MARKER} You have reached the suggested Thought count. Send \`final\` if you have enough to answer; otherwise continue with the most useful remaining part.`;
-const stableAnswerNudge = `${NUDGE_MARKER} Your answer has stayed the same across recent steps. Send \`final\` if you have enough to answer; otherwise continue with a specific unresolved part.`;
-const duplicateNudge = `${NUDGE_MARKER} This step repeats an earlier one. Choose a new, useful part of the task, or send \`final\` if you have enough to answer.`;
-const oscillationNudge = `${NUDGE_MARKER} Recent steps repeat the same alternatives. State what would distinguish them, or send \`final\` if you have enough to answer.`;
+const nudgeGuidance =
+  "If you can answer now, answer the user or use `final`. Make another call only to resolve a specific remaining uncertainty.";
+const softCapNudge = `${NUDGE_MARKER} You have reached the suggested Thought count. ${nudgeGuidance}`;
+const stableAnswerNudge = `${NUDGE_MARKER} Your candidate answer has stayed the same. ${nudgeGuidance}`;
+const duplicateNudge = `${NUDGE_MARKER} This Thought repeats an earlier Thought. ${nudgeGuidance}`;
+const oscillationNudge = `${NUDGE_MARKER} Your candidate answer has returned to an earlier alternative. Identify what evidence would distinguish the alternatives. ${nudgeGuidance}`;
 
 function fingerprint(value: string): Buffer {
   return createHash("sha256")

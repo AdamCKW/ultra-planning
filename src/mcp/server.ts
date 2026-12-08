@@ -18,8 +18,11 @@ export interface ServerOptions {
   softCapThreshold?: number;
 }
 
-const toolDescription =
-  "Use this optional tool for difficult tasks with several dependent steps, such as a multi-step calculation, a logic problem, or planning with constraints. Work through only the parts that help. For direct lookups, simple questions, or tasks with one obvious step, answer directly. Choose `plan` to outline an approach, `step` to continue, `check` to verify independently, and `final` when you have enough to answer. After `final`, give the user your answer.";
+const toolDescription = `Use this optional tool to record a Thought for a difficult task with dependent steps. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
+
+Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
+
+Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.`;
 
 function isValidSoftCapThreshold(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 1;

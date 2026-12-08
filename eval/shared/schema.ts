@@ -4,7 +4,12 @@ import { jsonValueSchema } from "./json.js";
 
 export const BASELINE_TOOL_NAME = "sequentialthinking";
 
-export const CONDITIONS = ["no-mcp", "baseline", "ultrathinking"] as const;
+export const SCORED_CONDITIONS = ["no-mcp", "baseline", "ultrathinking"] as const;
+export const CONDITIONS = [
+  ...SCORED_CONDITIONS,
+  "ultrathinking-revision",
+  "ultrathinking-second-pass",
+] as const;
 export const conditionSchema = z.enum(CONDITIONS);
 export const EASY_CONDITIONS = ["no-mcp", "ultrathinking"] as const satisfies readonly Condition[];
 export type Condition = z.infer<typeof conditionSchema>;
@@ -15,6 +20,7 @@ export const providerSchema = z.enum([
   "anthropic",
   "openai-chat",
   "openai-responses",
+  "openai-chatgpt-plan",
   "openai-compatible",
   "fixture",
 ]);
@@ -28,8 +34,22 @@ export const graderIdSchema = z.enum([
   "bbeh-match-v1",
   "natural-plan-calendar-v1",
   "natural-plan-meeting-v1",
+  "natural-plan-meeting-v2",
   "code-sandbox-v1",
 ]);
+
+const revisionCheckSchema = z
+  .strictObject({
+    kind: z.literal("integer-constraints"),
+    minimum: z.int().optional(),
+    maximum: z.int().optional(),
+    multipleOf: z.int().positive().optional(),
+  })
+  .refine(
+    ({ minimum, maximum }) => minimum === undefined || maximum === undefined || minimum <= maximum,
+    { message: "minimum must be less than or equal to maximum.", path: ["maximum"] },
+  );
+export type RevisionCheck = z.infer<typeof revisionCheckSchema>;
 
 export const evalTaskSchema = z
   .object({
@@ -39,6 +59,7 @@ export const evalTaskSchema = z
     expectedAnswer: z.string().min(1),
     graderId: graderIdSchema.default("exact-answer-v1"),
     graderData: jsonValueSchema.optional(),
+    revisionCheck: revisionCheckSchema.optional(),
   })
   .strict();
 export type EvalTask = z.infer<typeof evalTaskSchema>;
@@ -81,6 +102,23 @@ const checkTransitionSchema = z.object({
 });
 export type CheckTransition = z.infer<typeof checkTransitionSchema>;
 
+const revisionSchema = z.object({
+  initialAnswer: z.string(),
+  outcome: z.enum([
+    "no-check",
+    "inconclusive",
+    "passed",
+    "step-limit",
+    "accepted",
+    "retained",
+    "failed",
+  ]),
+  evidence: z.string().optional(),
+  proposedAnswer: z.string().optional(),
+  transition: checkTransitionSchema.optional(),
+});
+export type Revision = z.infer<typeof revisionSchema>;
+
 export const evalRunResultSchema = z.object({
   runId: z.string(),
   phase: phaseSchema,
@@ -104,6 +142,7 @@ export const evalRunResultSchema = z.object({
   thoughtCount: z.number().int().nonnegative(),
   markedNudgeCount: z.number().int().nonnegative(),
   checkTransitions: z.array(checkTransitionSchema),
+  revision: revisionSchema.optional(),
   steps: z.array(stepLogSchema),
   wallTimeMs: z.number().nonnegative(),
   stopReason: z.string(),

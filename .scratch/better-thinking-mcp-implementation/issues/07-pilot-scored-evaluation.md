@@ -2,11 +2,11 @@
 
 **What to build:** An evaluator receives a reproducible report of measured Non-reasoning improvement, Reasoning-model non-inferiority and easy-task overhead within the agreed budget.
 
-**Blocked by:** 03: Nudge stable or repeated work; 06: Prepare the evaluation corpus and freeze scoring rules.
+**Blocked by:** 06: Prepare the evaluation corpus and freeze scoring rules.
 
 Status: needs-info
 
-Source: [Ultrathinking v1 specification](../../better-thinking-mcp/spec.md).
+Source: [Evaluation workflow](../../../eval/README.md); [evaluation research](../../../research/cheap-eval.md).
 
 - [ ] Verify actual model availability, thinking settings and prices before running; use the agreed provisional slots or obtain user selection for substitutions, and use securely configured evaluation credentials.
 - [ ] Run the no-MCP pilot with K=2, select the agreed corpus and tune the soft cap on hard math/code within the shared budget; freeze task selection, threshold and analysis configuration before scored runs.
@@ -18,4 +18,4 @@ Source: [Ultrathinking v1 specification](../../better-thinking-mcp/spec.md).
 
 ## Implementation notes
 
-The reproducible harness and frozen report path are available, but no real corpus or model calls have been run. Execution needs rights-cleared normalized task artifacts, credentials configured in the environment, and confirmation that the specification's $9.50 cap is authorized for paid API requests. Public provider documentation was checked on 2026-11-06: GPT-6 Luna (`gpt-6-luna`) supports `none` and `low` reasoning effort, and the Responses API supports function calling; standard short-context pricing is $0.10 input / $0.50 output per million tokens ([model docs](https://developers.openai.com/api/docs/models/gpt-6-luna), [pricing](https://developers.openai.com/api/docs/pricing)). Claude Haiku 5.5 (`claude-haiku-5-5`) uses adaptive thinking with an effort parameter; `thinking: disabled` is accepted at effort `high` or below. Pricing is $0.10 / $0.50 per MTok for prompts up to 100,000 tokens and $0.50 / $2.50 above that ([model docs](https://platform.claude.com/docs/en/models/haiku-5-5/overview), [thinking settings](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting)). API/account availability and credentials still require authenticated preflight. No benchmark scores are claimed.
+The reproducible harness and frozen report path are available. A November 25, 2026 GPT-6 Luna run compared four Conditions across 14 tasks once each (56 trials), but Luna made no MCP calls and the results leave the effect of tool availability unresolved; see [the Luna revision report](../../../research/luna-revision-eval.md). This exploratory run does not complete the planned scored evaluation. That work still needs the rights-cleared corpus, authenticated provider preflight, and confirmation that the $9.50 cap is authorized for paid API requests. No benchmark success claim is established.

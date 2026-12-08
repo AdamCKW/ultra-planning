@@ -41,5 +41,5 @@ candidate="$PWD/ultra-planning-0.2.0-rc.0.tgz"
 install_dir=$(mktemp -d)
 (cd "$install_dir" && npm install --no-audit --no-fund "$candidate")
 ULTRA_PLANNING_TEST_BIN="$install_dir/node_modules/.bin/ultra-planning" \
-  pnpm exec vp test tests/mcp/investigation.test.ts
+  pnpm exec vp test tests/integration/investigation.test.ts
 ```

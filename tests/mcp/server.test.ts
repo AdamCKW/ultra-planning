@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
-import { callChain, callWorkThrough, connectInMemory } from "./support/work-through-client.js";
+import { callChain, callWorkThrough, connectInMemory } from "../support/work-through-client.js";
 
 const STABLE = "stayed the same";
-const DUPLICATE = "repeats an earlier one";
-const OSCILLATION = "repeat the same alternatives";
+const DUPLICATE = "repeats an earlier Thought";
+const OSCILLATION = "returned to an earlier alternative";
 const SOFT_CAP = "suggested Thought count";
+const ANSWER_NOW = "If you can answer now, answer the user or use `final`.";
+const UNCERTAINTY_ONLY = "specific remaining uncertainty.";
+const toolPropertySchema = z.looseObject({
+  type: z.string().optional(),
+  minLength: z.number().optional(),
+  enum: z.array(z.string()).optional(),
+  description: z.string().optional(),
+});
+const toolInputSchema = z.looseObject({
+  required: z.array(z.string()),
+  properties: z.unknown(),
+});
 
 describe("work_through tool contract", () => {
   it("advertises only work_through with its schema and read-only annotations", async () => {
@@ -22,10 +35,26 @@ describe("work_through tool contract", () => {
       },
     });
     expect(tools[0]?.outputSchema).toBeUndefined();
+    expect((tools[0]?.description ?? "").length).toBeLessThanOrEqual(1024);
+    expect(tools[0]?.description).toContain("record a Thought");
+    expect(tools[0]?.description).toContain("Answer the user as soon as you can.");
+    expect(tools[0]?.description).toContain("A final call is optional.");
+    expect(tools[0]?.description).toContain(
+      "Make another call only to resolve a specific remaining uncertainty.",
+    );
+    expect(tools[0]?.description).toContain("Choose any kind in any order:");
+    expect(tools[0]?.description).toContain("plan outlines an approach");
+    expect(tools[0]?.description).toContain("step works on the next useful part");
+    expect(tools[0]?.description).toContain("check re-solves independently");
+    expect(tools[0]?.description).toContain("final gives the user your answer");
+    expect(tools[0]?.description).not.toMatch(/\b(note|reasoning|thinking|trace)\b/i);
+    expect(tools[0]?.description).toContain(
+      "Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.",
+    );
 
-    const schema = tools[0]?.inputSchema;
-    const properties = schema?.properties ?? {};
-    expect(schema?.required).toEqual(["kind", "content"]);
+    const schema = toolInputSchema.parse(tools[0]?.inputSchema);
+    const properties = z.record(z.string(), toolPropertySchema).parse(schema.properties);
+    expect(schema.required).toEqual(["kind", "content"]);
     expect(Object.keys(properties).toSorted((left, right) => left.localeCompare(right))).toEqual([
       "answer",
       "content",
@@ -34,6 +63,12 @@ describe("work_through tool contract", () => {
     ]);
     expect(properties["kind"]).toMatchObject({ enum: ["plan", "step", "check", "final"] });
     expect(properties["content"]).toMatchObject({ type: "string", minLength: 1 });
+    expect(properties["content"]?.["description"]).toContain("shortest useful Thought");
+    expect(properties["content"]?.["description"]).not.toMatch(
+      /\b(note|reasoning|thinking|trace)\b/i,
+    );
+    expect(properties["answer"]?.["description"]).toContain("Include your candidate answer");
+    expect(properties["digest"]?.["description"]).toContain("previous call");
   });
 
   it("returns distinct guidance per kind as one text block ending in a Digest", async () => {
@@ -47,6 +82,9 @@ describe("work_through tool contract", () => {
       guidance.add(reply.text.split("\n", 1)[0] ?? "");
     }
     expect(guidance.size).toBe(4);
+    expect(guidance).toContain(
+      "Verify by re-solving independently; only change your answer if you find a concrete, specific error. The tool gives guidance without verifying your Check.",
+    );
   });
 
   it("does not cap Thought length and keeps the Digest within 120 characters", async () => {
@@ -91,6 +129,8 @@ describe("soft-cap Nudge", () => {
 
     expect(replies.map((reply) => reply.nudges)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
     expect(replies[9]?.text).toContain(SOFT_CAP);
+    expect(replies[9]?.text).toContain(ANSWER_NOW);
+    expect(replies[9]?.text).toContain(UNCERTAINTY_ONLY);
   });
 
   it("keeps interleaved Digest chains independent", async () => {
@@ -159,6 +199,8 @@ describe("stable-answer Nudge", () => {
 
     expect(replies.map((reply) => reply.nudges)).toEqual([0, 0, 1]);
     expect(replies[2]?.text).toContain(STABLE);
+    expect(replies[2]?.text).toContain(ANSWER_NOW);
+    expect(replies[2]?.text).toContain(UNCERTAINTY_ONLY);
     expect(replies[2]?.text).not.toContain(OSCILLATION);
   });
 
@@ -217,6 +259,8 @@ describe("duplicate-Thought Nudge", () => {
 
     expect(replies.map((reply) => reply.nudges)).toEqual([0, 0, 1]);
     expect(replies[2]?.text).toContain(DUPLICATE);
+    expect(replies[2]?.text).toContain(ANSWER_NOW);
+    expect(replies[2]?.text).toContain(UNCERTAINTY_ONLY);
   });
 
   it("does not fire when the match is outside the three-Thought window", async () => {
@@ -242,6 +286,11 @@ describe("answer-oscillation Nudge", () => {
 
     expect(replies.map((reply) => reply.nudges)).toEqual([0, 0, 1]);
     expect(replies[2]?.text).toContain(OSCILLATION);
+    expect(replies[2]?.text).toContain(
+      "Identify what evidence would distinguish the alternatives.",
+    );
+    expect(replies[2]?.text).toContain(ANSWER_NOW);
+    expect(replies[2]?.text).toContain(UNCERTAINTY_ONLY);
   });
 
   it("does not fire for a new answer or a missing answer", async () => {

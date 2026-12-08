@@ -1,3 +1,4 @@
+import landminesRecommended from "@interfere/landmines/configs/recommended.json" with { type: "json" };
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
@@ -22,6 +23,7 @@ export default defineConfig({
     ],
   },
   lint: {
+    extends: [landminesRecommended],
     jsPlugins: ["./lint.config.ts"],
     plugins: ["typescript", "unicorn", "import"],
     categories: { correctness: "error" },

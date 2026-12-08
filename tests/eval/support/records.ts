@@ -1,6 +1,6 @@
 import { CORPUS_SOURCES, createFrozenAnalysisManifest } from "../../../eval/analysis/corpus.js";
 import { baselineFixtureServer } from "../../../eval/fixtures/servers.js";
-import { CONDITIONS, EASY_CONDITIONS } from "../../../eval/shared/schema.js";
+import { EASY_CONDITIONS, SCORED_CONDITIONS } from "../../../eval/shared/schema.js";
 import { serverCommand } from "../../support/server-command.js";
 
 import type {
@@ -9,10 +9,10 @@ import type {
   FrozenAnalysisManifest,
   FrozenPilotMargin,
 } from "../../../eval/analysis/corpus.js";
-import type { EvaluationConfig, ModelSlot } from "../../../eval/run/config.js";
+import type { ApiModelSlot, EvaluationConfig } from "../../../eval/run/config.js";
 import type { Condition, EvalRunResult } from "../../../eval/shared/schema.js";
 
-export const fixtureSlot: ModelSlot = {
+export const fixtureSlot: ApiModelSlot = {
   id: "fixture-model",
   provider: "fixture",
   model: "fixture-model-v1",
@@ -203,7 +203,7 @@ export function manifestRows(
       "scored",
       manifest.taskIdsByModelSlot,
       manifest.expectedRepeatsByModelSlot,
-      CONDITIONS,
+      SCORED_CONDITIONS,
     ),
     easyRows: rows(
       manifest.easyRunId,

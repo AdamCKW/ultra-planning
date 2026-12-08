@@ -14,7 +14,12 @@ import { assertRowsMatchManifest, buildFrozenEvaluationReport } from "./analysis
 import { codeSandboxConfigSchema } from "./grading/code-sandbox.js";
 import { gradeTaskAnswer } from "./grading/graders.js";
 import { parseJsonLines, readJsonFile } from "./shared/json.js";
-import { CONDITIONS, EASY_CONDITIONS, evalRunResultSchema, phaseSchema } from "./shared/schema.js";
+import {
+  EASY_CONDITIONS,
+  SCORED_CONDITIONS,
+  evalRunResultSchema,
+  phaseSchema,
+} from "./shared/schema.js";
 
 import type { CorpusCandidate, FrozenAnalysisManifest } from "./analysis/corpus.js";
 import type { CodeSandboxConfig } from "./grading/code-sandbox.js";
@@ -184,7 +189,7 @@ function countAbsentRows(
     const repeats = manifest.expectedRepeatsByModelSlot[modelSlot] ?? 0;
     for (const taskId of taskIds) {
       for (let repeat = 1; repeat <= repeats; repeat += 1) {
-        for (const condition of CONDITIONS) {
+        for (const condition of SCORED_CONDITIONS) {
           if (!present.has([runId, modelSlot, taskId, condition, repeat].join("\0"))) missing += 1;
         }
       }

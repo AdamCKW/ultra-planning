@@ -4,6 +4,7 @@
     "lib": ["ES2024"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "resolveJsonModule": true,
     "types": ["node"],
     "noEmit": true,
 
@@ -25,5 +26,5 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },
-  "include": ["src", "eval/**/*.ts", "tests/**/*.ts", "*.config.ts"]
+  "include": ["src", "eval/**/*.ts", "tests/**/*.ts", "*.config.ts", "landmines-config.d.ts"]
 }

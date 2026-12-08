@@ -1,11 +1,20 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { createMCPClient } from "@ai-sdk/mcp";
 import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
-import { generateText, stepCountIs, type LanguageModel, type LanguageModelUsage } from "ai";
+import {
+  APICallError,
+  generateText,
+  stepCountIs,
+  streamText,
+  type LanguageModel,
+  type LanguageModelUsage,
+} from "ai";
 import { z } from "zod";
 
 import { TOOL_NAME } from "../../src/mcp/server.js";
 import { NUDGE_MARKER, thoughtInputSchema } from "../../src/mcp/thought.js";
-import { gradeTaskAnswer } from "../grading/graders.js";
+import { checkRevisionAnswer, gradeTaskAnswer } from "../grading/graders.js";
 import { jsonValueSchema } from "../shared/json.js";
 import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
@@ -18,10 +27,12 @@ import type {
   Condition,
   EvalRunResult,
   EvalTask,
+  Revision,
+  RevisionCheck,
   StepLog,
   TokenUsage,
 } from "../shared/schema.js";
-import type { EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
+import type { ApiModelSlot, EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
 import type { BudgetLedger, BudgetSnapshot } from "./spend.js";
 import type { MCPClient } from "@ai-sdk/mcp";
 
@@ -58,6 +69,8 @@ export interface RunEvaluationOptions {
   tasks: readonly EvalTask[];
   ledger: BudgetLedger;
   createModel: ModelFactory;
+  previousRows?: readonly EvalRunResult[];
+  blockedTaskId?: string;
   onResult?: (row: EvalRunResult) => void | Promise<void>;
 }
 
@@ -88,6 +101,16 @@ interface FormattedError {
 
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- JavaScript can throw any value.
 export function formatError<Thrown>(error: Thrown): FormattedError {
+  if (APICallError.isInstance(error)) {
+    const payload = z
+      .object({ error: z.object({ code: z.string().nullish(), message: z.string() }) })
+      .safeParse(error.data);
+    const detail = payload.success ? payload.data.error.message.slice(0, 500) : error.message;
+    return {
+      message: `HTTP ${String(error.statusCode ?? "unknown")}: ${detail}`,
+      kind: error.name,
+    };
+  }
   return error instanceof Error
     ? { message: error.message, kind: error.name }
     : { message: String(error), kind: "Error" };
@@ -104,7 +127,9 @@ function usageForRow(usage: LanguageModelUsage): TokenUsage {
 }
 
 function observedCostUsd(usage: TokenUsage, slot: ModelSlot): number | null {
-  return usage.inputTokens === null || usage.outputTokens === null
+  return slot.provider === "openai-chatgpt-plan" ||
+    usage.inputTokens === null ||
+    usage.outputTokens === null
     ? null
     : (usage.inputTokens * slot.inputUsdPerMillion +
         usage.outputTokens * slot.outputUsdPerMillion) /
@@ -129,11 +154,44 @@ function estimateInputTokens(
   return serializedBytes + REQUEST_FRAMING_TOKEN_ALLOWANCE;
 }
 
-function estimateRequestCostUsd(inputTokens: number, slot: ModelSlot): number {
+function estimateRequestCostUsd(inputTokens: number, slot: ApiModelSlot): number {
   return (
     (inputTokens * slot.inputUsdPerMillion + slot.maxOutputTokens * slot.outputUsdPerMillion) /
     1_000_000
   );
+}
+
+const completedResponseEvent = z.object({ type: z.literal("response.completed") });
+
+async function generateChatGPTPlanTurn(
+  options: Parameters<typeof generateText>[0],
+): Promise<Pick<Awaited<ReturnType<typeof generateText>>, "text" | "steps" | "finishReason">> {
+  const result = streamText({
+    ...options,
+    streamRetries: 0,
+    includeRawChunks: true,
+    timeout: { stepMs: 180_000 },
+    onError: () => {},
+  });
+  let isResponseComplete = false;
+  for await (const part of result.fullStream) {
+    if (part.type === "error") {
+      if (part.error instanceof Error) throw part.error;
+      throw new Error("The ChatGPT plan request failed. Check your ChatGPT usage and connection.");
+    }
+    if (part.type === "start-step") isResponseComplete = false;
+    if (part.type === "raw" && completedResponseEvent.safeParse(part.rawValue).success) {
+      isResponseComplete = true;
+    }
+    if (part.type === "abort" || (part.type === "finish-step" && !isResponseComplete)) {
+      throw new Error("The ChatGPT plan stream ended before response.completed.");
+    }
+  }
+  return {
+    text: await result.text,
+    steps: await result.steps,
+    finishReason: await result.finishReason,
+  };
 }
 
 function checkedAnswer(input: JsonValue): string | undefined {
@@ -193,6 +251,39 @@ function collectCalls(value: z.infer<typeof toolCallsSchema>): ToolCallRecord[] 
   return value.map((call) => ({ name: call.toolName, input: call.input }));
 }
 
+async function createCheckTransition(
+  beforeAnswer: string,
+  afterAnswer: string,
+  task: EvalTask,
+  afterGrade: TaskGrade | null,
+  codeSandbox: EvaluationConfig["codeSandbox"],
+): Promise<CheckTransition> {
+  const beforeGrade =
+    beforeAnswer === afterAnswer && afterGrade !== null
+      ? afterGrade
+      : await gradeTaskAnswer(task, beforeAnswer, { codeSandbox });
+  const beforeCorrect = beforeGrade.status === "graded" ? beforeGrade.correct : null;
+  const afterCorrect = afterGrade?.status === "graded" ? afterGrade.correct : null;
+  if (beforeCorrect === null || afterCorrect === null) {
+    return {
+      beforeAnswer,
+      afterAnswer,
+      beforeCorrect,
+      afterCorrect,
+      transition: "ungraded",
+      gradingError:
+        beforeGrade.reason ?? afterGrade?.reason ?? "The task grader could not grade both answers.",
+    };
+  }
+
+  let transition: CheckTransition["transition"];
+  if (!beforeCorrect && afterCorrect) transition = "wrong-to-right";
+  else if (beforeCorrect && !afterCorrect) transition = "right-to-wrong";
+  else if (beforeCorrect) transition = "right-to-right";
+  else transition = "wrong-to-wrong";
+  return { beforeAnswer, afterAnswer, beforeCorrect, afterCorrect, transition };
+}
+
 async function createCheckTransitions(
   toolCalls: readonly ToolCallRecord[],
   finalAnswer: string | null,
@@ -201,41 +292,15 @@ async function createCheckTransitions(
   codeSandbox: EvaluationConfig["codeSandbox"],
 ): Promise<CheckTransition[]> {
   if (finalAnswer === null) return [];
-  const isAfterCorrect = finalGrade?.status === "graded" ? finalGrade.correct : null;
   const transitions: CheckTransition[] = [];
 
   for (const call of toolCalls) {
     if (call.name !== TOOL_NAME) continue;
     const beforeAnswer = checkedAnswer(call.input);
     if (beforeAnswer === undefined || beforeAnswer === finalAnswer) continue;
-    const beforeGrade = await gradeTaskAnswer(task, beforeAnswer, { codeSandbox });
-    const isBeforeCorrect = beforeGrade.status === "graded" ? beforeGrade.correct : null;
-    if (isBeforeCorrect === null || isAfterCorrect === null) {
-      transitions.push({
-        beforeAnswer,
-        afterAnswer: finalAnswer,
-        beforeCorrect: isBeforeCorrect,
-        afterCorrect: isAfterCorrect,
-        transition: "ungraded",
-        gradingError:
-          beforeGrade.reason ??
-          finalGrade?.reason ??
-          "The task grader could not grade both answers.",
-      });
-      continue;
-    }
-    let transition: CheckTransition["transition"];
-    if (!isBeforeCorrect && isAfterCorrect) transition = "wrong-to-right";
-    else if (isBeforeCorrect && !isAfterCorrect) transition = "right-to-wrong";
-    else if (isBeforeCorrect) transition = "right-to-right";
-    else transition = "wrong-to-wrong";
-    transitions.push({
-      beforeAnswer,
-      afterAnswer: finalAnswer,
-      beforeCorrect: isBeforeCorrect,
-      afterCorrect: isAfterCorrect,
-      transition,
-    });
+    transitions.push(
+      await createCheckTransition(beforeAnswer, finalAnswer, task, finalGrade, codeSandbox),
+    );
   }
   return transitions;
 }
@@ -251,7 +316,9 @@ function toolsForCondition(
     case "baseline": {
       return { server: config.baselineServer, thoughtTool: BASELINE_TOOL_NAME };
     }
-    case "ultrathinking": {
+    case "ultrathinking":
+    case "ultrathinking-revision":
+    case "ultrathinking-second-pass": {
       return { server: config.ultrathinkingServer, thoughtTool: TOOL_NAME };
     }
   }
@@ -302,6 +369,33 @@ function isStepLimitReached(
 ): boolean {
   return stepCount >= stepLimit && finishReason === "tool-calls" && answer.length === 0;
 }
+
+type RevisionPlan =
+  | { outcome: "ready"; check?: RevisionCheck; evidence?: string }
+  | { outcome: "no-check" | "inconclusive" | "passed" | "step-limit"; evidence?: string };
+
+function planRevision(
+  condition: "ultrathinking-revision" | "ultrathinking-second-pass",
+  check: RevisionCheck | undefined,
+  initialAnswer: string,
+  hasRemainingStep: boolean,
+): RevisionPlan {
+  if (condition === "ultrathinking-second-pass") {
+    return { outcome: hasRemainingStep ? "ready" : "step-limit" };
+  }
+  if (check === undefined) return { outcome: "no-check" };
+  const result = checkRevisionAnswer(check, initialAnswer);
+  if (result.status === "pass") return { outcome: "passed" };
+  if (result.status === "inconclusive") {
+    return { outcome: "inconclusive", evidence: result.evidence };
+  }
+  return hasRemainingStep
+    ? { outcome: "ready", evidence: result.evidence, check }
+    : { outcome: "step-limit", evidence: result.evidence };
+}
+
+const REVISION_PROMPT =
+  "Review your previous answer for mistakes. Return your best final answer in the original requested format.";
 
 function summarize(rows: readonly EvalRunResult[], budget: BudgetSnapshot): EvaluationSummary {
   const answeredWithTool = rows.filter((row) => row.status === "completed" && row.toolCalled);
@@ -373,7 +467,107 @@ async function runTaskCondition(options: {
   let stepCount = 0;
   let lastFinishReason: string | undefined;
   let errorDetails: FormattedError | undefined;
+  let settlementError: FormattedError | undefined;
   let markedNudgeCount = 0;
+  let revision: Revision | undefined;
+
+  const generateTurn =
+    slot.provider === "openai-chatgpt-plan" ? generateChatGPTPlanTurn : generateText;
+  const generationOptions = {
+    model,
+    instructions: config.systemPrompt,
+    maxRetries: 0,
+    ...(slot.provider === "openai-chatgpt-plan"
+      ? {
+          providerOptions: {
+            openai: {
+              store: false,
+              serviceTier: "default",
+              systemMessageMode: "developer",
+              reasoningEffort: slot.reasoningEffort,
+              reasoningSummary: null,
+            },
+          },
+        }
+      : {
+          maxOutputTokens: slot.maxOutputTokens,
+          ...(slot.providerOptions !== undefined && { providerOptions: slot.providerOptions }),
+        }),
+  };
+
+  function assertBudgetSettled(): void {
+    if (settlementError !== undefined) throw new Error(settlementError.message);
+  }
+
+  function stepAccounting(
+    stepOffset: number,
+    toolDescriptions: JsonValue,
+    reserveFinalAnswer = false,
+  ): Pick<Parameters<typeof generateText>[0], "prepareStep" | "onStepEnd"> {
+    return {
+      prepareStep: async ({ stepNumber, messages }) => {
+        assertBudgetSettled();
+        const finalStep = reserveFinalAnswer && stepOffset + stepNumber === config.maxSteps - 1;
+        const stepSettings = finalStep ? { toolChoice: "none" as const, activeTools: [] } : {};
+        if (slot.provider === "openai-chatgpt-plan") return stepSettings;
+        const globalStep = stepOffset + stepNumber;
+        const requestId = [
+          config.runId,
+          slot.id,
+          task.id,
+          String(repeat),
+          condition,
+          String(globalStep),
+        ].join(":");
+        const estimatedInputTokens = estimateInputTokens(
+          config.systemPrompt,
+          task.prompt,
+          messages,
+          finalStep ? [] : toolDescriptions,
+        );
+        const estimate = estimateRequestCostUsd(estimatedInputTokens, slot);
+        try {
+          await ledger.reserve(requestId, estimate);
+        } catch (error) {
+          if (error instanceof BudgetLimitError) runFlags.isBudgetExhausted = true;
+          throw error;
+        }
+        reservationByStep.set(globalStep, { id: requestId, estimatedCostUsd: estimate });
+        return stepSettings;
+      },
+      onStepEnd: async (step) => {
+        const globalStep = stepOffset + step.stepNumber;
+        const reservation = reservationByStep.get(globalStep);
+        const usage = usageForRow(step.usage);
+        const actualCost = observedCostUsd(usage, slot);
+        const stepCalls = collectCalls(toolCallsSchema.parse(step.toolCalls));
+        const stepNudges = step.toolResults.reduce(
+          (count, result) => count + countMarkedNudges(jsonValueSchema.parse(result.output)),
+          0,
+        );
+        calls.push(...stepCalls);
+        markedNudgeCount += stepNudges;
+        stepRecords.push({
+          stepNumber: globalStep,
+          finishReason: step.finishReason,
+          toolCalls: stepCalls,
+          usage,
+          estimatedCostUsd: reservation?.estimatedCostUsd ?? 0,
+          actualCostUsd: actualCost,
+          markedNudges: stepNudges,
+        });
+        if (reservation !== undefined) {
+          try {
+            await ledger.settle(reservation.id, actualCost ?? reservation.estimatedCostUsd);
+          } catch (error) {
+            if (error instanceof BudgetLimitError) runFlags.isBudgetExhausted = true;
+            // The SDK suppresses errors from onStepEnd callbacks.
+            settlementError = formatError(error);
+          }
+        }
+      },
+    };
+  }
 
   try {
     if (conditionTools !== undefined) {
@@ -390,81 +584,91 @@ async function runTaskCondition(options: {
         version: "1.0.0",
       });
       tools = await client.tools();
+      if (slot.provider === "openai-chatgpt-plan") {
+        tools = Object.fromEntries(
+          Object.entries(tools).map(([name, tool]) => [
+            name,
+            {
+              ...tool,
+              providerOptions: {
+                openai: {
+                  namespace: {
+                    name: "local_tools",
+                    description: "Tools for working through tasks.",
+                  },
+                },
+              },
+            },
+          ]),
+        );
+      }
     }
 
     const toolDescriptions: JsonValue =
       client === undefined ? [] : jsonValueSchema.parse(await client.listTools());
 
-    const generated = await generateText({
-      model,
-      instructions: config.systemPrompt,
+    const generated = await generateTurn({
+      ...generationOptions,
       prompt: task.prompt,
       ...(tools !== undefined && { tools }),
       toolChoice: "auto",
       stopWhen: stepCountIs(config.maxSteps),
-      maxOutputTokens: slot.maxOutputTokens,
-      maxRetries: 0,
-      ...(slot.providerOptions !== undefined && { providerOptions: slot.providerOptions }),
-      prepareStep: async ({ stepNumber, messages }) => {
-        const requestId = [
-          config.runId,
-          slot.id,
-          task.id,
-          String(repeat),
-          condition,
-          String(stepNumber),
-        ].join(":");
-        const estimatedInputTokens = estimateInputTokens(
-          config.systemPrompt,
-          task.prompt,
-          messages,
-          toolDescriptions,
-        );
-        const estimate = estimateRequestCostUsd(estimatedInputTokens, slot);
-        try {
-          await ledger.reserve(requestId, estimate);
-        } catch (error) {
-          if (error instanceof BudgetLimitError) runFlags.isBudgetExhausted = true;
-          throw error;
-        }
-        reservationByStep.set(stepNumber, { id: requestId, estimatedCostUsd: estimate });
-        return {};
-      },
-      onStepEnd: async (step) => {
-        const reservation = reservationByStep.get(step.stepNumber);
-        const usage = usageForRow(step.usage);
-        const actualCost = observedCostUsd(usage, slot);
-        const stepCalls = collectCalls(toolCallsSchema.parse(step.toolCalls));
-        const stepNudges = step.toolResults.reduce(
-          (count, result) => count + countMarkedNudges(jsonValueSchema.parse(result.output)),
-          0,
-        );
-        calls.push(...stepCalls);
-        markedNudgeCount += stepNudges;
-        stepRecords.push({
-          stepNumber: step.stepNumber,
-          finishReason: step.finishReason,
-          toolCalls: stepCalls,
-          usage,
-          estimatedCostUsd: reservation?.estimatedCostUsd ?? 0,
-          actualCostUsd: actualCost,
-          markedNudges: stepNudges,
-        });
-        if (reservation !== undefined) {
-          try {
-            await ledger.settle(reservation.id, actualCost ?? reservation.estimatedCostUsd);
-          } catch (error) {
-            if (error instanceof BudgetLimitError) runFlags.isBudgetExhausted = true;
-            throw error;
-          }
-        }
-      },
+      ...stepAccounting(
+        0,
+        toolDescriptions,
+        config.reserveFinalAnswer === true && tools !== undefined,
+      ),
     });
     generatedText = generated.text.trim();
     stepCount = generated.steps.length;
     lastFinishReason = generated.finishReason;
+    assertBudgetSettled();
+
+    if (
+      generatedText.length > 0 &&
+      lastFinishReason === "stop" &&
+      (condition === "ultrathinking-revision" || condition === "ultrathinking-second-pass")
+    ) {
+      const initialAnswer = generatedText;
+      const plan = planRevision(
+        condition,
+        task.revisionCheck,
+        initialAnswer,
+        stepCount < config.maxSteps,
+      );
+      revision = {
+        initialAnswer,
+        outcome: plan.outcome === "ready" ? "failed" : plan.outcome,
+        ...(plan.evidence !== undefined && { evidence: plan.evidence }),
+      };
+      if (plan.outcome === "ready") {
+        const proposal = await generateTurn({
+          ...generationOptions,
+          messages: [
+            { role: "user", content: task.prompt },
+            { role: "assistant", content: initialAnswer },
+            {
+              role: "user",
+              content: [plan.evidence, REVISION_PROMPT].filter(Boolean).join("\n\n"),
+            },
+          ],
+          stopWhen: stepCountIs(1),
+          ...stepAccounting(stepCount, []),
+        });
+        const proposedAnswer = proposal.text.trim();
+        if (proposedAnswer.length > 0) revision.proposedAnswer = proposedAnswer;
+        assertBudgetSettled();
+        const isAccepted =
+          proposal.finishReason === "stop" &&
+          proposedAnswer.length > 0 &&
+          (plan.check === undefined ||
+            checkRevisionAnswer(plan.check, proposedAnswer).status === "pass");
+        if (isAccepted) generatedText = proposedAnswer;
+        revision.outcome = isAccepted ? "accepted" : "retained";
+      }
+    }
   } catch (error) {
-    errorDetails = formatError(error);
+    errorDetails = settlementError ?? formatError(error);
   } finally {
     if (client !== undefined) {
       try {
@@ -497,6 +701,18 @@ async function runTaskCondition(options: {
     status === "completed" && finalAnswer !== null
       ? await gradeTaskAnswer(task, finalAnswer, { codeSandbox: config.codeSandbox })
       : null;
+  if (
+    finalAnswer !== null &&
+    (revision?.outcome === "accepted" || revision?.outcome === "retained")
+  ) {
+    revision.transition = await createCheckTransition(
+      revision.initialAnswer,
+      finalAnswer,
+      task,
+      finalGrade,
+      config.codeSandbox,
+    );
+  }
   const checkTransitionRows = await createCheckTransitions(
     calls,
     finalAnswer,
@@ -517,6 +733,7 @@ async function runTaskCondition(options: {
     thoughtCount: calls.filter((call) => call.name === conditionTools?.thoughtTool).length,
     markedNudgeCount,
     checkTransitions: checkTransitionRows,
+    ...(revision !== undefined && { revision }),
     steps: stepRecords,
     wallTimeMs: Date.now() - startedAt,
     stopReason: isStepLimit ? `step-limit-${String(config.maxSteps)}` : status,
@@ -529,40 +746,94 @@ async function runTaskCondition(options: {
 
 export async function runEvaluation(options: RunEvaluationOptions): Promise<RunEvaluationResult> {
   const { config, tasks, ledger, createModel, onResult } = options;
-  const rows: EvalRunResult[] = [];
+  const rows = [...(options.previousRows ?? [])];
+  const schedule = config.models.flatMap((slot) =>
+    tasks.flatMap((task) =>
+      Array.from({ length: slot.repeats }, (_, index) => {
+        const repeat = index + 1;
+        return config.conditions.map((condition) => ({
+          slot,
+          task,
+          repeat,
+          condition,
+          identity: rowIdentity(config, slot, task, condition, repeat),
+        }));
+      }).flat(),
+    ),
+  );
+  for (const [index, saved] of rows.entries()) {
+    const expected = schedule[index]?.identity;
+    if (expected === undefined || !isDeepStrictEqual(saved, { ...saved, ...expected })) {
+      throw new Error(`Saved row ${String(index + 1)} does not match the scheduled trial.`);
+    }
+  }
+  if (
+    options.blockedTaskId !== undefined &&
+    schedule[rows.length]?.task.id !== options.blockedTaskId
+  ) {
+    throw new Error("The blocked task must be the next scheduled task.");
+  }
+  const blockedTaskIds = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.provider === "openai-chatgpt-plan" &&
+          row.status === "failed" &&
+          row.errorKind === "ProviderPolicyBlock",
+      )
+      .map((row) => row.taskId),
+  );
+  if (options.blockedTaskId !== undefined) blockedTaskIds.add(options.blockedTaskId);
 
-  for (const slot of config.models) {
-    for (const task of tasks) {
-      for (let repeat = 1; repeat <= slot.repeats; repeat += 1) {
-        for (const condition of config.conditions) {
-          const modelContext: ModelContext = { condition, task, repeat };
-          let row: EvalRunResult;
-          try {
-            const model = createModel(slot, modelContext);
-            row = await runTaskCondition({ config, task, slot, condition, repeat, model, ledger });
-          } catch (error) {
-            const formatted = formatError(error);
-            row = {
-              ...rowIdentity(config, slot, task, condition, repeat),
-              status: "failed",
-              answer: null,
-              correct: null,
-              error: formatted.message,
-              errorKind: formatted.kind,
-              toolCallCount: 0,
-              toolCalled: false,
-              thoughtCount: 0,
-              markedNudgeCount: 0,
-              checkTransitions: [],
-              steps: [],
-              wallTimeMs: 0,
-              stopReason: "failed",
-            };
-          }
-          rows.push(row);
-          await onResult?.(row);
-        }
+  for (const { slot, task, repeat, condition, identity } of schedule.slice(rows.length)) {
+    const modelContext: ModelContext = { condition, task, repeat };
+    let row: EvalRunResult;
+    try {
+      if (blockedTaskIds.has(task.id)) {
+        const block = new Error(
+          "Skipped after the provider flagged this task in the prior attempt.",
+        );
+        block.name = "ProviderPolicyBlock";
+        throw block;
       }
+      const model = createModel(slot, modelContext);
+      row = await runTaskCondition({ config, task, slot, condition, repeat, model, ledger });
+    } catch (error) {
+      const formatted = formatError(error);
+      row = {
+        ...identity,
+        status: "failed",
+        answer: null,
+        correct: null,
+        error: formatted.message,
+        errorKind: formatted.kind,
+        toolCallCount: 0,
+        toolCalled: false,
+        thoughtCount: 0,
+        markedNudgeCount: 0,
+        checkTransitions: [],
+        steps: [],
+        wallTimeMs: 0,
+        stopReason: "failed",
+      };
+    }
+    if (
+      slot.provider === "openai-chatgpt-plan" &&
+      row.status === "failed" &&
+      row.error?.includes("your prompt was flagged as potentially violating our usage policy") ===
+        true
+    ) {
+      blockedTaskIds.add(task.id);
+      row.errorKind = "ProviderPolicyBlock";
+    }
+    rows.push(row);
+    await onResult?.(row);
+    if (
+      slot.provider === "openai-chatgpt-plan" &&
+      row.status === "failed" &&
+      row.errorKind !== "ProviderPolicyBlock"
+    ) {
+      return { rows, summary: summarize(rows, await ledger.snapshot()) };
     }
   }
 

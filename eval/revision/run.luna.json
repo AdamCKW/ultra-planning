@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "runId": "luna-plan-revision-none-v2",
+  "phase": "other",
+  "systemPrompt": "Solve the task and give a concise answer. Use tools only when useful.",
+  "conditions": ["no-mcp", "ultrathinking", "ultrathinking-revision", "ultrathinking-second-pass"],
+  "models": [
+    {
+      "id": "gpt-6-luna-none",
+      "provider": "openai-chatgpt-plan",
+      "model": "gpt-6-luna",
+      "reasoningEffort": "none",
+      "repeats": 1
+    }
+  ],
+  "taskFile": "./tasks.jsonl",
+  "maxSteps": 4,
+  "budgetLimitUsd": 1,
+  "baselineServer": {
+    "package": "@modelcontextprotocol/server-sequential-thinking",
+    "version": "2.0.0",
+    "command": "pnpm",
+    "args": ["dlx", "--yes", "@modelcontextprotocol/server-sequential-thinking@2.0.0"]
+  },
+  "ultrathinkingServer": {
+    "command": "node",
+    "args": ["dist/index.js"],
+    "cwd": "../.."
+  },
+  "ledgerPath": "../../tmp/luna-revision-none-v2/ledger.json",
+  "resultsPath": "../../tmp/luna-revision-none-v2/results.jsonl"
+}

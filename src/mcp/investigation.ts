@@ -11,61 +11,118 @@ const maxBranches = 16;
 const maxThoughts = 512;
 const maxConclusions = 32;
 
-const investigationIdSchema = z.uuid().brand<"InvestigationId">();
-const branchIdSchema = z.uuid().brand<"BranchId">();
-const thoughtIdSchema = z.uuid().brand<"ThoughtId">();
+const investigationIdSchema = z
+  .uuid()
+  .brand<"InvestigationId">()
+  .describe("Use the Investigation ID from open or list.");
+const branchIdSchema = z
+  .uuid()
+  .brand<"BranchId">()
+  .describe("Use the Branch ID from open, inspect, or fork.");
+const thoughtIdSchema = z
+  .uuid()
+  .brand<"ThoughtId">()
+  .describe("Use the Thought ID from history or a write result.");
 const field = z.string().trim().min(1).max(1000);
+const thoughtContent = field.describe(
+  "Record the relevant context, decision, or result as a Thought.",
+);
 const page = {
-  offset: z.number().int().min(0).max(maxThoughts).default(0),
-  limit: z.number().int().min(1).max(10).default(5),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .max(maxThoughts)
+    .default(0)
+    .describe("Pass the previous page's nextOffset to read the next page."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .default(5)
+    .describe("Maximum number of items to return on this page."),
 };
 const target = { investigationId: investigationIdSchema };
 const branchTarget = { ...target, branchId: branchIdSchema };
-const advance = { ...branchTarget, expectedThoughtId: thoughtIdSchema };
+const advance = {
+  ...branchTarget,
+  expectedThoughtId: thoughtIdSchema.describe(
+    "Use the latest Thought ID for this Branch (currentThoughtId in a Branch summary).",
+  ),
+};
 const observationFields = {
-  probe: field,
-  outcome: field,
+  probe: field.describe("Name the Probe or Check the host ran."),
+  outcome: field.describe("Record the outcome the host reported."),
   comparison: z
     .strictObject({
-      identity: field.optional(),
-      conditions: field.optional(),
-      outcome: field.optional(),
+      identity: field
+        .describe("Use the same identifier for repeated runs of the same Probe.")
+        .optional(),
+      conditions: field
+        .describe("Describe equivalent run conditions with the same text.")
+        .optional(),
+      outcome: field
+        .describe("Summarize equivalent observed outcomes with the same text.")
+        .optional(),
     })
     .optional()
-    .describe(
-      "Supply stable values for all three fields to compare this Probe with previous runs.",
-    ),
+    .describe("Supply all three fields to match previous runs on this Branch."),
 };
 const observation = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("probe"), ...observationFields }),
-  z.strictObject({ kind: z.literal("check"), ...observationFields, claim: field, source: field }),
+  z.strictObject({
+    kind: z.literal("check"),
+    ...observationFields,
+    claim: field.describe("State the specific claim the Check tested."),
+    source: field.describe("Name the evidence source, such as command output or a test result."),
+  }),
 ]);
 
 const actions = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("open"), title: field, content: field }),
+  z.strictObject({
+    action: z.literal("open"),
+    title: field.describe("Give the Investigation or Branch a short title."),
+    content: thoughtContent,
+  }),
   z.strictObject({ action: z.literal("list"), ...page }),
   z.strictObject({ action: z.literal("inspect"), ...target, ...page }),
   z.strictObject({ action: z.literal("history"), ...branchTarget, ...page }),
   z.strictObject({
     action: z.literal("fork"),
     ...branchTarget,
-    fromThoughtId: thoughtIdSchema,
-    title: field,
+    fromThoughtId: thoughtIdSchema.describe(
+      "Choose the fork point from the source Branch's history.",
+    ),
+    title: field.describe("Give the Investigation or Branch a short title."),
   }),
-  z.strictObject({ action: z.literal("extend"), ...advance, content: field }),
+  z.strictObject({
+    action: z.literal("extend"),
+    ...advance,
+    content: thoughtContent,
+  }),
   z.strictObject({
     action: z.literal("revise"),
     ...advance,
-    content: field,
-    revisesThoughtId: thoughtIdSchema,
+    content: thoughtContent,
+    revisesThoughtId: thoughtIdSchema.describe(
+      "Identify the Thought in this Branch's history that the new content corrects or replaces.",
+    ),
   }),
   z.strictObject({ action: z.literal("observe"), ...advance, observation }),
   z.strictObject({
     action: z.literal("conclude"),
     ...target,
-    finding: field,
-    observationIds: z.array(thoughtIdSchema).min(1).max(16),
-    openQuestions: z.array(field).max(8),
+    finding: field.describe("State a concise finding supported by the cited Observations."),
+    observationIds: z
+      .array(thoughtIdSchema)
+      .min(1)
+      .max(16)
+      .describe("Cite the Thought IDs of supporting Observations from this Investigation."),
+    openQuestions: z
+      .array(field)
+      .max(8)
+      .describe("List unresolved questions. Pass an empty array if none remain."),
   }),
 ]);
 
@@ -301,7 +358,8 @@ function processInvestigation(
     return {
       error: {
         code: "conflict",
-        message: "Review the current Thought before retrying.",
+        message:
+          "Review the returned currentThought. Retry only if the update still applies, with currentThought.id as expectedThoughtId.",
         currentThought,
       },
     };
@@ -374,7 +432,7 @@ function processInvestigation(
           nudge: {
             matchingThoughtId: matchingThought.id,
             message:
-              "This Branch already recorded the same Probe identity, conditions, and outcome. Consider a different Probe.",
+              "A prior Probe on this Branch has the same identity, conditions, and outcome. Review the match and consider a different Probe.",
           },
         }),
   };
@@ -385,8 +443,11 @@ export function registerInvestigation(server: McpServer): void {
   server.registerTool(
     INVESTIGATION_TOOL_NAME,
     {
-      description:
-        "Track a long debugging investigation or compare approaches. Open an Investigation, extend or revise a Branch, fork from a visible Thought, and record host Probe or Check results with observe. Use each Branch's current Thought ID for updates. Use list, inspect, and history to recover context. Conclude with Observation Thought IDs and open questions. Check evidence is caller-reported. History lasts for this stdio process.",
+      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. History lasts for this stdio process. For short tasks, answer directly or use work_through.
+
+Choose the action you need now. There is no fixed sequence. Open with a short title and only the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Use list, inspect, or history only to recover needed context.
+
+With observe, record a Probe the host ran and its reported outcome. For a Check, include the claim tested and the evidence source. The tool stores caller-reported evidence without verifying it. A Nudge asks you to review a repeated Probe. To conclude, cite the Observations that support the finding and list unresolved questions.`,
       inputSchema,
       annotations: { destructiveHint: false, openWorldHint: false },
     },
