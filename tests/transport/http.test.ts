@@ -4,6 +4,7 @@ import { connect as tcpConnect } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import { createHttpInvestigationScopes } from "../../src/mcp/investigation.js";
 import { createServer } from "../../src/mcp/server.js";
 import { readHttpServerOptions, startHttpServer } from "../../src/transport/http.js";
 import { callWorkThrough } from "../support/work-through-client.js";
@@ -95,12 +96,79 @@ describe("Streamable HTTP server", () => {
     ).toThrow("Invalid Origin allowlist hostname");
   });
 
-  it("serves work_through to an MCP client over HTTP without an Origin header", async () => {
+  it("expires idle scopes, frees capacity, and clears scope state on close", () => {
+    let currentTime = 0;
+    const scopes = createHttpInvestigationScopes({
+      maxScopes: 1,
+      idleTimeoutMs: 10,
+      now: () => currentTime,
+    });
+    try {
+      const first = scopes.open({ action: "open", title: "First", content: "First Thought" });
+      if (!("scopeId" in first)) throw new Error("Initial HTTP open did not return a scopeId");
+
+      expect(
+        scopes.open({ action: "open", title: "Blocked", content: "Scope capacity is full" }),
+      ).toMatchObject({ error: { code: "limit" } });
+
+      currentTime = 9;
+      expect(
+        scopes.process(first.scopeId, {
+          action: "list",
+          scopeId: first.scopeId,
+          offset: 0,
+          limit: 5,
+        }),
+      ).toMatchObject({ investigations: { items: [{ id: first.investigation.id }] } });
+      currentTime = 18;
+      expect(
+        scopes.open({
+          action: "open",
+          title: "Still active",
+          content: "Recent activity extended it",
+        }),
+      ).toMatchObject({ error: { code: "limit" } });
+
+      currentTime = 19;
+      const replacement = scopes.open({
+        action: "open",
+        title: "Replacement",
+        content: "The idle scope expired",
+      });
+      if (!("scopeId" in replacement)) throw new Error("Replacement open did not return a scopeId");
+      expect(
+        scopes.process(first.scopeId, {
+          action: "list",
+          scopeId: first.scopeId,
+          offset: 0,
+          limit: 5,
+        }),
+      ).toMatchObject({ error: { code: "unknown_scope" } });
+
+      scopes.close();
+      expect(
+        scopes.process(replacement.scopeId, {
+          action: "list",
+          scopeId: replacement.scopeId,
+          offset: 0,
+          limit: 5,
+        }),
+      ).toMatchObject({ error: { code: "unknown_scope" } });
+    } finally {
+      scopes.close();
+    }
+  });
+
+  it("serves both tools to an MCP client over HTTP without an Origin header", async () => {
     const server = await start("/custom/mcp");
 
     const client = new Client({ name: "http-test-client", version: "1.0.0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(server.endpoint));
+      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+        "work_through",
+        "investigation",
+      ]);
 
       await callWorkThrough(client, { kind: "step", content: "first thought" });
     } finally {
@@ -136,7 +204,7 @@ describe("Streamable HTTP server", () => {
       await client.connect(transport);
       const { tools } = await client.listTools();
 
-      expect(tools.map((tool) => tool.name)).toEqual(["work_through"]);
+      expect(tools.map((tool) => tool.name)).toEqual(["work_through", "investigation"]);
     } finally {
       await client.close();
     }

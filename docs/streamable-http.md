@@ -24,6 +24,12 @@ For example, a self-hoster may set `ULTRATHINKING_ALLOWED_ORIGIN_HOSTNAMES=chat.
 - `Host` is parsed and validated separately. A missing or malformed authority receives `403`; any syntactically valid Host is accepted, so this is not a Host allowlist and does not authenticate the caller.
 - Origin and Host checks run before MCP request handling. They are not a substitute for credentials or TLS.
 
+## Investigation state
+
+The HTTP transport does not keep a transport session between requests. For an Investigation, omit `scopeId` on the first `open` and save the returned handle. Pass it to every later Investigation action, including `list`, `delete`, and additional `open` calls. Each running server keeps isolated scopes in memory and clears them at shutdown. See [Investigation scope limits and behavior](./investigations.md#http-scopes).
+
+Treat `scopeId` as a bearer capability. Anyone who obtains it can access that scope. It does not replace gateway authentication.
+
 ## Self-hosted gateway boundary
 
 Ultra Planning does not provide TLS termination or authentication. Put the HTTP listener behind an authentication gateway operated by the self-hoster:

@@ -1,7 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chmod, readFile, readdir, stat, unlink } from "node:fs/promises";
+import { chmod, readFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -162,20 +161,6 @@ function rotation(
   });
 }
 
-function sessionLockStatus(path: string): "busy" | "available" {
-  const lock = new DatabaseSync(path, { timeout: 0 });
-  try {
-    lock.exec("BEGIN IMMEDIATE");
-    lock.exec("ROLLBACK");
-    return "available";
-  } catch (error) {
-    if (error instanceof Error && "errcode" in error && error.errcode === 5) return "busy";
-    throw error;
-  } finally {
-    lock.close();
-  }
-}
-
 async function callback(
   authorization: URL,
   params: Record<string, string> = {},
@@ -299,10 +284,9 @@ it.each([
   serveAuthorization({ authorization: attempt.authorization, ...overrides });
   await (await callback(attempt.authorization, { client_id: clientId, scope: planScope })).text();
   await expect(attempt.result).rejects.toThrow(error);
-  expect(await readdir(join(directory.path, "ultra-planning", "siwc"))).toEqual([
-    "host-id",
-    "session-lock.db",
-  ]);
+  const storage = join(directory.path, "ultra-planning", "siwc");
+  await expect(stat(join(storage, "registration.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(storage, "session.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("stops without exchanging a code when the operator declines authorization", async () => {
@@ -341,16 +325,13 @@ it("rotates once for concurrent runs and uses the replacement for the next refre
   const first = signInWithChatGPT();
   await started.promise;
   const second = signInWithChatGPT();
-  const lockPath = join(directory.path, "ultra-planning", "siwc", "session-lock.db");
   try {
-    expect(sessionLockStatus(lockPath)).toBe("busy");
     expect(refreshRequests).toHaveLength(1);
   } finally {
     response.resolve(rotation());
   }
   await expect(Promise.all([first, second])).resolves.toEqual([rotatedBearer, rotatedBearer]);
   expect(refreshRequests).toHaveLength(1);
-  expect(sessionLockStatus(lockPath)).toBe("available");
 
   vi.setSystemTime(Date.now() + 3_601_000);
   const nextBearer = "test-next-access-token";

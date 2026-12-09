@@ -10,6 +10,8 @@ const maxInvestigations = 16;
 const maxBranches = 16;
 const maxThoughts = 512;
 const maxConclusions = 32;
+const maxHttpScopes = 16;
+const defaultHttpScopeIdleTimeoutMs = 30 * 60 * 1000;
 
 const investigationIdSchema = z
   .uuid()
@@ -23,6 +25,10 @@ const thoughtIdSchema = z
   .uuid()
   .brand<"ThoughtId">()
   .describe("Use the Thought ID from history or a write result.");
+const investigationScopeIdSchema = z
+  .uuid()
+  .brand<"InvestigationScopeId">()
+  .describe("Use the HTTP scope ID returned by the initial open.");
 const field = z.string().trim().min(1).max(1000);
 const thoughtContent = field.describe(
   "Record the relevant context, decision, or result as a Thought.",
@@ -79,80 +85,142 @@ const observation = z.discriminatedUnion("kind", [
   }),
 ]);
 
+const openAction = z.strictObject({
+  action: z.literal("open"),
+  title: field.describe("Give the Investigation or Branch a short title."),
+  content: thoughtContent,
+});
+const listAction = z.strictObject({ action: z.literal("list"), ...page });
+const inspectAction = z.strictObject({ action: z.literal("inspect"), ...target, ...page });
+const historyAction = z.strictObject({ action: z.literal("history"), ...branchTarget, ...page });
+const forkAction = z.strictObject({
+  action: z.literal("fork"),
+  ...branchTarget,
+  fromThoughtId: thoughtIdSchema.describe(
+    "Choose the fork point from the source Branch's history.",
+  ),
+  title: field.describe("Give the Investigation or Branch a short title."),
+});
+const extendAction = z.strictObject({
+  action: z.literal("extend"),
+  ...advance,
+  content: thoughtContent,
+});
+const reviseAction = z.strictObject({
+  action: z.literal("revise"),
+  ...advance,
+  content: thoughtContent,
+  revisesThoughtId: thoughtIdSchema.describe(
+    "Identify the Thought in this Branch's history that the new content corrects or replaces.",
+  ),
+});
+const observeAction = z.strictObject({ action: z.literal("observe"), ...advance, observation });
+const concludeAction = z.strictObject({
+  action: z.literal("conclude"),
+  ...target,
+  finding: field.describe("State a concise finding supported by the cited Observations."),
+  observationIds: z
+    .array(thoughtIdSchema)
+    .min(1)
+    .max(16)
+    .describe("Cite the Thought IDs of supporting Observations from this Investigation."),
+  openQuestions: z
+    .array(field)
+    .max(8)
+    .describe("List unresolved questions. Pass an empty array if none remain."),
+});
+const deleteAction = z.strictObject({
+  action: z.literal("delete"),
+  ...target,
+});
 const actions = z.discriminatedUnion("action", [
-  z.strictObject({
-    action: z.literal("open"),
-    title: field.describe("Give the Investigation or Branch a short title."),
-    content: thoughtContent,
-  }),
-  z.strictObject({ action: z.literal("list"), ...page }),
-  z.strictObject({ action: z.literal("inspect"), ...target, ...page }),
-  z.strictObject({ action: z.literal("history"), ...branchTarget, ...page }),
-  z.strictObject({
-    action: z.literal("fork"),
-    ...branchTarget,
-    fromThoughtId: thoughtIdSchema.describe(
-      "Choose the fork point from the source Branch's history.",
-    ),
-    title: field.describe("Give the Investigation or Branch a short title."),
-  }),
-  z.strictObject({
-    action: z.literal("extend"),
-    ...advance,
-    content: thoughtContent,
-  }),
-  z.strictObject({
-    action: z.literal("revise"),
-    ...advance,
-    content: thoughtContent,
-    revisesThoughtId: thoughtIdSchema.describe(
-      "Identify the Thought in this Branch's history that the new content corrects or replaces.",
-    ),
-  }),
-  z.strictObject({ action: z.literal("observe"), ...advance, observation }),
-  z.strictObject({
-    action: z.literal("conclude"),
-    ...target,
-    finding: field.describe("State a concise finding supported by the cited Observations."),
-    observationIds: z
-      .array(thoughtIdSchema)
-      .min(1)
-      .max(16)
-      .describe("Cite the Thought IDs of supporting Observations from this Investigation."),
-    openQuestions: z
-      .array(field)
-      .max(8)
-      .describe("List unresolved questions. Pass an empty array if none remain."),
-  }),
+  openAction,
+  listAction,
+  inspectAction,
+  historyAction,
+  forkAction,
+  extendAction,
+  reviseAction,
+  observeAction,
+  concludeAction,
+  deleteAction,
+]);
+const httpActions = z.discriminatedUnion("action", [
+  openAction.extend({ scopeId: investigationScopeIdSchema.optional() }),
+  listAction.extend({ scopeId: investigationScopeIdSchema }),
+  inspectAction.extend({ scopeId: investigationScopeIdSchema }),
+  historyAction.extend({ scopeId: investigationScopeIdSchema }),
+  forkAction.extend({ scopeId: investigationScopeIdSchema }),
+  extendAction.extend({ scopeId: investigationScopeIdSchema }),
+  reviseAction.extend({ scopeId: investigationScopeIdSchema }),
+  observeAction.extend({ scopeId: investigationScopeIdSchema }),
+  concludeAction.extend({ scopeId: investigationScopeIdSchema }),
+  deleteAction.extend({ scopeId: investigationScopeIdSchema }),
 ]);
 
-const actionJson = z.toJSONSchema(actions, { io: "input" });
-const inputSchema = {
-  "~standard": {
-    ...actions["~standard"],
-    jsonSchema: {
-      ...actions["~standard"].jsonSchema,
-      // The AI SDK closes the root object, so advertise every allowed key there.
-      input: () => ({
-        ...actionJson,
-        type: "object",
-        properties: {
-          ...Object.fromEntries(
-            (actionJson.oneOf ?? []).flatMap((variant) => Object.entries(variant.properties ?? {})),
-          ),
-          action: { type: "string", enum: actions.options.map(({ shape }) => shape.action.value) },
-        },
-        required: ["action"],
-        additionalProperties: false,
-      }),
+function createFlatActionInputSchema<Schema extends z.ZodType>(
+  schema: Schema,
+  actionNames: readonly string[],
+): { "~standard": z.ZodStandardSchemaWithJSON<Schema> } {
+  const actionJson = z.toJSONSchema(schema, { io: "input" });
+  return {
+    "~standard": {
+      ...schema["~standard"],
+      jsonSchema: {
+        ...schema["~standard"].jsonSchema,
+        input: () => ({
+          ...actionJson,
+          type: "object",
+          properties: {
+            ...Object.fromEntries(
+              (actionJson.oneOf ?? []).flatMap((variant) =>
+                Object.entries(variant.properties ?? {}),
+              ),
+            ),
+            action: { type: "string", enum: [...actionNames] },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        }),
+      },
     },
-  },
-};
+  };
+}
+
+const inputSchema = createFlatActionInputSchema(
+  actions,
+  actions.options.map(({ shape }) => shape.action.value),
+);
+const httpInputSchema = createFlatActionInputSchema(
+  httpActions,
+  httpActions.options.map(({ shape }) => shape.action.value),
+);
+
+const commonActionInstructions = `Choose the action you need now. There is no fixed sequence. Open with a short title and only the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Use list, inspect, or history only to recover needed context.
+
+With observe, record a Probe the host ran and its reported outcome. For a Check, include the claim tested and the evidence source. The tool stores caller-reported evidence without verifying it. A Nudge asks you to review a repeated Probe. To conclude, cite the Observations that support the finding and list unresolved questions. Use delete to remove an Investigation and its Branches, Thoughts, and Conclusions. A repeated delete returns unknown_investigation.`;
+
+type InvestigationScopeId = z.infer<typeof investigationScopeIdSchema>;
+export interface InvestigationScopeRegistryOptions {
+  maxScopes?: number;
+  idleTimeoutMs?: number;
+  now?: () => number;
+}
+export interface HttpInvestigationScopes {
+  open(input: Extract<Input, { action: "open" }>): Reply;
+  process(scopeId: InvestigationScopeId, input: HttpInput): Reply;
+  close(): void;
+}
+interface InvestigationScope {
+  investigations: Map<InvestigationId, Investigation>;
+  lastAccessedAt: number;
+}
 
 type InvestigationId = z.infer<typeof investigationIdSchema>;
 type BranchId = z.infer<typeof branchIdSchema>;
 type ThoughtId = z.infer<typeof thoughtIdSchema>;
 type Input = z.infer<typeof actions>;
+type HttpInput = z.infer<typeof httpActions>;
 type Observation = z.infer<typeof observation> & { provenance: "caller_reported" };
 type Thought = { id: ThoughtId; branchId: BranchId } & (
   | { kind: "thought"; content: string }
@@ -190,6 +258,7 @@ type BranchSummary = Pick<Branch, "id" | "title"> & {
 };
 type FailureCode =
   | "limit"
+  | "unknown_scope"
   | "unknown_investigation"
   | "unknown_branch"
   | "invalid_thought"
@@ -197,6 +266,12 @@ type FailureCode =
 type Failure = { error: { code: FailureCode; message: string } };
 type Reply =
   | { investigations: Page<InvestigationSummary> }
+  | {
+      scopeId: InvestigationScopeId;
+      investigation: Pick<InvestigationSummary, "id" | "title">;
+      branch: BranchSummary;
+      thought: Thought;
+    }
   | {
       investigation: Pick<InvestigationSummary, "id" | "title">;
       branch: BranchSummary;
@@ -211,6 +286,7 @@ type Reply =
   | { branch: BranchSummary; thought: Thought }
   | { thought: Thought; nudge?: { matchingThoughtId: ThoughtId; message: string } }
   | { conclusion: Conclusion }
+  | { deleted: true; investigationId: InvestigationId }
   | { error: { code: "conflict"; message: string; currentThought: Thought } }
   | Failure;
 
@@ -235,6 +311,7 @@ function failure(code: FailureCode, message: string): Failure {
 function processInvestigation(
   investigations: Map<InvestigationId, Investigation>,
   input: Input,
+  scopeId?: InvestigationScopeId,
 ): Reply {
   if (input.action === "list") {
     const summaries = Array.from(
@@ -248,7 +325,9 @@ function processInvestigation(
     if (investigations.size >= maxInvestigations) {
       return failure(
         "limit",
-        "Investigation capacity reached. Resume a retained Investigation or launch another stdio process.",
+        scopeId === undefined
+          ? "Investigation capacity reached. Resume a retained Investigation or launch another stdio process."
+          : "Investigation capacity reached in this HTTP scope. Resume a retained Investigation or delete one to free a slot.",
       );
     }
     const investigationId = investigationIdSchema.parse(randomUUID());
@@ -268,19 +347,26 @@ function processInvestigation(
       thoughts: new Map([[thought.id, thought]]),
       conclusions: [],
     });
-    return {
+    const reply = {
       investigation: { id: investigationId, title: input.title },
       branch: summarize(branch),
       thought,
     };
+    return scopeId === undefined ? reply : { scopeId, ...reply };
   }
 
   const investigation = investigations.get(input.investigationId);
   if (investigation === undefined) {
     return failure(
       "unknown_investigation",
-      "Use list to find Investigations in this stdio process.",
+      scopeId === undefined
+        ? "Use list to find Investigations in this stdio process."
+        : "Use list to find Investigations in this HTTP scope.",
     );
+  }
+  if (input.action === "delete") {
+    investigations.delete(investigation.id);
+    return { deleted: true, investigationId: investigation.id };
   }
   const { branches, thoughts, conclusions } = investigation;
   const touch = (): void => {
@@ -438,6 +524,90 @@ function processInvestigation(
   };
 }
 
+export function createHttpInvestigationScopes({
+  maxScopes = maxHttpScopes,
+  idleTimeoutMs = defaultHttpScopeIdleTimeoutMs,
+  now = Date.now,
+}: InvestigationScopeRegistryOptions = {}): HttpInvestigationScopes {
+  if (!Number.isSafeInteger(maxScopes) || maxScopes < 1) {
+    throw new RangeError("maxScopes must be a positive safe integer");
+  }
+  if (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1) {
+    throw new RangeError("idleTimeoutMs must be a positive safe integer");
+  }
+
+  const scopes = new Map<InvestigationScopeId, InvestigationScope>();
+  let closed = false;
+  const expireIdleScopes = (): void => {
+    const time = now();
+    for (const [scopeId, scope] of scopes) {
+      if (time - scope.lastAccessedAt >= idleTimeoutMs) {
+        scopes.delete(scopeId);
+      }
+    }
+  };
+  const cleanupTimer = setInterval(expireIdleScopes, Math.min(idleTimeoutMs, 60_000));
+  cleanupTimer.unref();
+
+  return {
+    open(input: Extract<Input, { action: "open" }>): Reply {
+      if (closed) {
+        return failure("unknown_scope", "The HTTP Investigation scope registry is closed.");
+      }
+      expireIdleScopes();
+      if (scopes.size >= maxScopes) {
+        return failure(
+          "limit",
+          "HTTP scope capacity reached. Wait for an idle scope to expire before opening another.",
+        );
+      }
+
+      const scopeId = investigationScopeIdSchema.parse(randomUUID());
+      const scope: InvestigationScope = {
+        investigations: new Map(),
+        lastAccessedAt: now(),
+      };
+      scopes.set(scopeId, scope);
+      return processInvestigation(scope.investigations, input, scopeId);
+    },
+    process(scopeId: InvestigationScopeId, input: HttpInput): Reply {
+      if (closed) {
+        return failure("unknown_scope", "The HTTP Investigation scope registry is closed.");
+      }
+      expireIdleScopes();
+      const scope = scopes.get(scopeId);
+      if (scope === undefined) {
+        return failure(
+          "unknown_scope",
+          "This HTTP Investigation scope is unknown or expired. Open a new Investigation.",
+        );
+      }
+      scope.lastAccessedAt = now();
+      return processInvestigation(scope.investigations, input, scopeId);
+    },
+    close(): void {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      clearInterval(cleanupTimer);
+      scopes.clear();
+    },
+  };
+}
+
+function toolResult(reply: Reply): {
+  content: { type: "text"; text: string }[];
+  structuredContent: Reply;
+  isError?: boolean;
+} {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(reply) }],
+    structuredContent: reply,
+    ...("error" in reply ? { isError: true } : {}),
+  };
+}
+
 export function registerInvestigation(server: McpServer): void {
   const investigations = new Map<InvestigationId, Investigation>();
   server.registerTool(
@@ -445,19 +615,36 @@ export function registerInvestigation(server: McpServer): void {
     {
       description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. History lasts for this stdio process. For short tasks, answer directly or use work_through.
 
-Choose the action you need now. There is no fixed sequence. Open with a short title and only the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Use list, inspect, or history only to recover needed context.
-
-With observe, record a Probe the host ran and its reported outcome. For a Check, include the claim tested and the evidence source. The tool stores caller-reported evidence without verifying it. A Nudge asks you to review a repeated Probe. To conclude, cite the Observations that support the finding and list unresolved questions.`,
+${commonActionInstructions}`,
       inputSchema,
-      annotations: { destructiveHint: false, openWorldHint: false },
+      annotations: { destructiveHint: true, openWorldHint: false },
+    },
+    (input) => toolResult(processInvestigation(investigations, input)),
+  );
+}
+
+export function registerHttpInvestigation(
+  server: McpServer,
+  scopes: HttpInvestigationScopes,
+): void {
+  server.registerTool(
+    INVESTIGATION_TOOL_NAME,
+    {
+      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. HTTP Investigations stay in memory for this server, within an isolated scope. For short tasks, answer directly or use work_through.
+
+On the first open, omit scopeId. Save the returned scopeId and pass it to every later action, including list, delete, and additional open. The scopeId is a bearer capability. Keep it private. Unknown or expired scopes return unknown_scope. Scopes expire after 30 minutes without activity or when the HTTP server shuts down.
+
+${commonActionInstructions}`,
+      inputSchema: httpInputSchema,
+      annotations: { destructiveHint: true, openWorldHint: false },
     },
     (input) => {
-      const reply = processInvestigation(investigations, input);
-      return {
-        content: [{ type: "text", text: JSON.stringify(reply) }],
-        structuredContent: reply,
-        ...("error" in reply ? { isError: true } : {}),
-      };
+      if (input.action === "open") {
+        return toolResult(
+          input.scopeId === undefined ? scopes.open(input) : scopes.process(input.scopeId, input),
+        );
+      }
+      return toolResult(scopes.process(input.scopeId, input));
     },
   );
 }

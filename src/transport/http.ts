@@ -3,6 +3,8 @@ import { createServer as createNodeServer } from "node:http";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 
+import { createHttpInvestigationScopes, registerHttpInvestigation } from "../mcp/investigation.js";
+
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { ServerResponse } from "node:http";
 
@@ -119,7 +121,22 @@ export async function startHttpServer(
   options: HttpServerOptions,
   createMcpServerFactory: () => McpServer,
 ): Promise<RunningHttpServer> {
-  const handler = createMcpHandler(createMcpServerFactory);
+  const scopes = createHttpInvestigationScopes();
+  const handler = createMcpHandler(() => {
+    const server = createMcpServerFactory();
+    registerHttpInvestigation(server, scopes);
+    return server;
+  });
+  const closeHandlerAndScopes = async (closeServer?: () => Promise<void>): Promise<void> => {
+    try {
+      if (closeServer !== undefined) {
+        await closeServer();
+      }
+      await handler.close();
+    } finally {
+      scopes.close();
+    }
+  };
   const nodeHandler = toNodeHandler(handler);
   const allowedHostnames = new Set(
     options.allowedOriginHostnames.map((hostname) => hostname.toLowerCase()),
@@ -151,20 +168,25 @@ export async function startHttpServer(
     void nodeHandler(nodeRequest, response);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => {
-      reject(error);
-    };
-    server.once("error", onError);
-    server.listen(options.port, options.host, () => {
-      server.off("error", onError);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        reject(error);
+      };
+      server.once("error", onError);
+      server.listen(options.port, options.host, () => {
+        server.off("error", onError);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    await closeHandlerAndScopes();
+    throw error;
+  }
 
   const address = server.address();
   if (address === null || typeof address === "string") {
-    await handler.close();
+    await closeHandlerAndScopes();
     throw new Error("HTTP server did not bind to a TCP address");
   }
 
@@ -174,16 +196,18 @@ export async function startHttpServer(
   return {
     endpoint,
     async close() {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error === undefined) {
-            resolve();
-          } else {
-            reject(error);
-          }
+      const closeServer = async (): Promise<void> => {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error === undefined) {
+              resolve();
+            } else {
+              reject(error);
+            }
+          });
         });
-      });
-      await handler.close();
+      };
+      await closeHandlerAndScopes(closeServer);
     },
   };
 }

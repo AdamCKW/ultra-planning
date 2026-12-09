@@ -314,6 +314,41 @@ it("retains branch-local history, compares Observations, and rejects stale updat
   }
 });
 
+it("keeps stdio scope implicit and deletes an Investigation", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    const investigationTool = (await client.listTools()).tools.find(
+      ({ name }) => name === "investigation",
+    );
+    expect(investigationTool?.annotations).toMatchObject({ destructiveHint: true });
+
+    const reply = await call({
+      action: "open",
+      title: "Temporary",
+      content: "Remove this Investigation",
+    });
+    expect(reply.structuredContent).not.toHaveProperty("scopeId");
+    const openedInvestigation = z
+      .object({ investigation: z.object({ id: z.string().uuid() }) })
+      .parse(reply.structuredContent);
+    const investigationId = openedInvestigation.investigation.id;
+
+    expect(await call({ action: "delete", investigationId })).toMatchObject({
+      structuredContent: { deleted: true, investigationId },
+    });
+    expect((await call({ action: "list" })).structuredContent).toMatchObject({
+      investigations: { items: [], nextOffset: null },
+    });
+    expect(await call({ action: "delete", investigationId })).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_investigation" } },
+    });
+  } finally {
+    await client.close();
+  }
+});
+
 it("nudges only when a matching Probe was recorded on the fork", async () => {
   const client = await connect();
   const call = tool(client);

@@ -60,6 +60,10 @@ Confirmation that evidence from an established source supports a specific claim.
 **Conclusion**:
 A recorded finding or chosen approach in an Investigation. It cites supporting Observations and records any open questions.
 
+**Investigation scope**:
+A collection of Investigations selected by a server-generated `scopeId` on one running HTTP server.
+_Avoid_: HTTP session
+
 ## Evaluation
 
 **Condition**:

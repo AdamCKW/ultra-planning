@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createTcpServer } from "node:net";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
+import { z } from "zod";
 
 import { serverCommand } from "../support/server-command.js";
 import { callWorkThrough } from "../support/work-through-client.js";
@@ -129,7 +131,10 @@ describe("CLI over Streamable HTTP", () => {
 
     await client.connect(new StreamableHTTPClientTransport(runningServer.endpoint));
 
-    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["work_through"]);
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+      "work_through",
+      "investigation",
+    ]);
     const reply = await callWorkThrough(client, {
       kind: "step",
       content: "explicit HTTP selection",
@@ -138,5 +143,195 @@ describe("CLI over Streamable HTTP", () => {
     expect(reply.nudges).toBe(1);
     expect(runningServer.output.stderr).toContain(runningServer.endpoint.href);
     expect(runningServer.output.stdout).toBe("");
+  });
+
+  it("retains isolated Investigation scopes across HTTP requests and reclaims delete capacity", async () => {
+    const runningServer = server;
+    if (runningServer === undefined) throw new Error("HTTP CLI did not start");
+
+    const client = new Client({ name: "http-investigation-test-client", version: "1.0.0" });
+    onTestFinished(async () => {
+      await client.close();
+    });
+    await client.connect(new StreamableHTTPClientTransport(runningServer.endpoint));
+
+    const investigationTool = (await client.listTools()).tools.find(
+      ({ name }) => name === "investigation",
+    );
+    expect(investigationTool?.annotations).toMatchObject({ destructiveHint: true });
+
+    type InvestigationCallResult = Awaited<ReturnType<Client["callTool"]>>;
+    const call = async (
+      arguments_: Record<string, string | number | object>,
+    ): Promise<InvestigationCallResult> =>
+      await client.callTool({ name: "investigation", arguments: arguments_ });
+    const opened = z.object({
+      scopeId: z.string().uuid(),
+      investigation: z.object({ id: z.string().uuid() }),
+      branch: z.object({ id: z.string().uuid() }),
+      thought: z.object({ id: z.string().uuid() }),
+    });
+    const investigationSummary = z.object({ id: z.string().uuid() });
+    const investigationPage = z.object({
+      items: z.array(investigationSummary),
+      nextOffset: z.number().nullable(),
+    });
+    const listReply = z.object({ investigations: investigationPage });
+    const listedIds = async (scopeId: string): Promise<string[]> => {
+      const page = listReply.parse(
+        (await call({ action: "list", scopeId, offset: 0, limit: 10 })).structuredContent,
+      ).investigations;
+      const ids = page.items.map(({ id }) => id);
+      if (page.nextOffset === null) return ids;
+      const nextPage = listReply.parse(
+        (await call({ action: "list", scopeId, offset: page.nextOffset, limit: 10 }))
+          .structuredContent,
+      ).investigations;
+      return [...ids, ...nextPage.items.map(({ id }) => id)];
+    };
+
+    const first = opened.parse(
+      (await call({ action: "open", title: "Scope A", content: "Start a retained Investigation" }))
+        .structuredContent,
+    );
+    expect(await listedIds(first.scopeId)).toEqual([first.investigation.id]);
+
+    const advanced = await call({
+      action: "extend",
+      scopeId: first.scopeId,
+      investigationId: first.investigation.id,
+      branchId: first.branch.id,
+      expectedThoughtId: first.thought.id,
+      content: "Continue after another HTTP request",
+    });
+    expect(advanced.isError).not.toBe(true);
+    const advancedThought = z
+      .object({ thought: z.object({ id: z.string().uuid() }) })
+      .parse(advanced.structuredContent).thought;
+    expect(
+      await call({
+        action: "history",
+        scopeId: first.scopeId,
+        investigationId: first.investigation.id,
+        branchId: first.branch.id,
+      }),
+    ).toMatchObject({
+      structuredContent: {
+        branch: { currentThoughtId: advancedThought.id },
+        thoughts: {
+          items: [
+            { content: "Start a retained Investigation" },
+            { content: "Continue after another HTTP request" },
+          ],
+        },
+      },
+    });
+
+    const second = opened.parse(
+      (await call({ action: "open", title: "Scope B", content: "Separate workspace" }))
+        .structuredContent,
+    );
+    expect(await listedIds(first.scopeId)).toEqual([first.investigation.id]);
+    expect(await listedIds(second.scopeId)).toEqual([second.investigation.id]);
+    expect(
+      await call({
+        action: "inspect",
+        scopeId: second.scopeId,
+        investigationId: first.investigation.id,
+      }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_investigation" } },
+    });
+
+    const deletedTarget = opened.parse(
+      (
+        await call({
+          action: "open",
+          scopeId: first.scopeId,
+          title: "Remove me",
+          content: "This Investigation should free one slot",
+        })
+      ).structuredContent,
+    );
+    for (let index = 2; index < 16; index += 1) {
+      expect(
+        (
+          await call({
+            action: "open",
+            scopeId: first.scopeId,
+            title: `Investigation ${index}`,
+            content: "Fill the scope capacity",
+          })
+        ).isError,
+      ).not.toBe(true);
+    }
+    expect(await listedIds(first.scopeId)).toHaveLength(16);
+    expect(
+      await call({
+        action: "open",
+        scopeId: first.scopeId,
+        title: "Overflow",
+        content: "The scope is full",
+      }),
+    ).toMatchObject({ isError: true, structuredContent: { error: { code: "limit" } } });
+
+    expect(
+      await call({
+        action: "delete",
+        scopeId: first.scopeId,
+        investigationId: deletedTarget.investigation.id,
+      }),
+    ).toMatchObject({
+      structuredContent: { deleted: true, investigationId: deletedTarget.investigation.id },
+    });
+    expect(await listedIds(first.scopeId)).toHaveLength(15);
+    expect(
+      await call({
+        action: "extend",
+        scopeId: first.scopeId,
+        investigationId: deletedTarget.investigation.id,
+        branchId: deletedTarget.branch.id,
+        expectedThoughtId: deletedTarget.thought.id,
+        content: "This update must not find the deleted record",
+      }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_investigation" } },
+    });
+    expect(
+      await call({
+        action: "delete",
+        scopeId: first.scopeId,
+        investigationId: deletedTarget.investigation.id,
+      }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_investigation" } },
+    });
+    expect(
+      await call({
+        action: "open",
+        scopeId: first.scopeId,
+        title: "Reclaimed slot",
+        content: "Delete returned one Investigation slot",
+      }),
+    ).toMatchObject({ structuredContent: { investigation: { title: "Reclaimed slot" } } });
+    expect(await call({ action: "list", scopeId: randomUUID() })).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_scope" } },
+    });
+    expect(
+      await call({
+        action: "open",
+        scopeId: randomUUID(),
+        title: "Unknown scope",
+        content: "This must not create or select a scope",
+      }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "unknown_scope" } },
+    });
+    expect((await call({ action: "list" })).isError).toBe(true);
   });
 });

@@ -96,9 +96,18 @@ describe("frozen paired evaluation scoring", () => {
 
   it("reports signed paired accuracy regardless of result row order", () => {
     const outcome = fc.boolean();
-    const pairedOutcomes = fc.array(fc.tuple(outcome, outcome), { minLength: 2, maxLength: 12 });
+    const pairedOutcomes = fc
+      .array(fc.tuple(outcome, outcome), { minLength: 2, maxLength: 12 })
+      .chain((outcomes) =>
+        fc
+          .shuffledSubarray(
+            Array.from({ length: outcomes.length * 2 }, (_, index) => index),
+            { minLength: outcomes.length * 2, maxLength: outcomes.length * 2 },
+          )
+          .map((order) => ({ outcomes, order })),
+      );
     fc.assert(
-      fc.property(pairedOutcomes, (outcomes) => {
+      fc.property(pairedOutcomes, ({ outcomes, order }) => {
         const taskIds = outcomes.map((_, index) => `task-${String(index)}`);
         const rows = outcomes.flatMap(([candidate, reference], index) => {
           const taskId = `task-${String(index)}`;
@@ -123,7 +132,12 @@ describe("frozen paired evaluation scoring", () => {
         expect(result.meanDifference).toBeCloseTo(
           (candidateCorrect - referenceCorrect) / taskIds.length,
         );
-        expect(analyzePairedComparison(rows.toReversed(), options)).toEqual(result);
+        const shuffledRows = order.map((index) => {
+          const shuffledRow = rows[index];
+          if (shuffledRow === undefined) throw new Error("Shuffled row index is out of bounds.");
+          return shuffledRow;
+        });
+        expect(analyzePairedComparison(shuffledRows, options)).toEqual(result);
       }),
       { seed: 20261208, numRuns: 100 },
     );
