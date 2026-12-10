@@ -19,7 +19,7 @@ export default defineConfig({
       "eval/fixtures/out/**",
       "pnpm-lock.yaml",
       ".scratch/**",
-      "research/**",
+      "docs/research/**",
     ],
   },
   lint: {
