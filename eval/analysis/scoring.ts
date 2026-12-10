@@ -52,13 +52,17 @@ export interface PilotMarginOptions {
   targetTaskCount: number;
 }
 
+export type EasyTaskTokenCriterion =
+  | { kind: "median-token-ratio"; maximum: number }
+  | { kind: "median-no-call-input-overhead"; maximum: number };
+
 interface EasyTaskCheckOptions {
   modelSlot: string;
   taskIds: readonly string[];
   expectedRepeats?: number;
   phase: EvalRunResult["phase"];
   maximumToolCallRate: number;
-  maximumMedianTokenRatio: number;
+  tokenCriterion: EasyTaskTokenCriterion;
 }
 
 export interface EasyTaskCheckResult {
@@ -71,11 +75,18 @@ export interface EasyTaskCheckResult {
   duplicateRuns: number;
   toolCallRate: number | null;
   medianTokenRatio: number | null;
+  medianNoCallInputOverheadTokens: number | null;
+  tokenCriterion: {
+    kind: EasyTaskTokenCriterion["kind"];
+    value: number | null;
+    maximum: number;
+  };
   noMcpAccuracy: number | null;
   ultrathinkingAccuracy: number | null;
   accuracyDrop: number | null;
   maximumToolCallRate: number;
-  maximumMedianTokenRatio: number;
+  maximumMedianTokenRatio: number | null;
+  maximumMedianNoCallInputOverheadTokens: number | null;
   status: "passed" | "failed" | "inconclusive";
 }
 
@@ -407,6 +418,16 @@ function totalTokens(row: EvalRunResult): number | null {
   return total;
 }
 
+function inputTokens(row: EvalRunResult): number | null {
+  if (row.steps.length === 0) return null;
+  let total = 0;
+  for (const step of row.steps) {
+    if (step.usage.inputTokens === null) return null;
+    total += step.usage.inputTokens;
+  }
+  return total;
+}
+
 function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const ordered = values.toSorted((left, right) => left - right);
@@ -428,7 +449,7 @@ export function computeEasyTaskCheck(
   if (!Number.isSafeInteger(expectedRepeats) || expectedRepeats < 1) {
     throw new Error("Easy-task expectedRepeats must be a positive integer.");
   }
-  const { maximumToolCallRate, maximumMedianTokenRatio } = options;
+  const { maximumToolCallRate, tokenCriterion } = options;
   const taskIds = new Set(options.taskIds);
   const { phase } = options;
   const ultraRows = groupConditionRows(rows, options.modelSlot, taskIds, "ultrathinking", phase);
@@ -441,6 +462,7 @@ export function computeEasyTaskCheck(
   let toolCalls = 0;
   let expectedUltraRuns = 0;
   const ratios: number[] = [];
+  const noCallInputOverheads: number[] = [];
   const noMcpAccuracy: number[] = [];
   const ultrathinkingAccuracy: number[] = [];
 
@@ -466,15 +488,37 @@ export function computeEasyTaskCheck(
         ungradedRuns += 1;
         continue;
       }
+      const ultraInputTokens = inputTokens(ultraRun);
+      const controlInputTokens = inputTokens(controlRun);
+      if (
+        tokenCriterion.kind === "median-no-call-input-overhead" &&
+        ultraRun.toolCallCount === 0 &&
+        (ultraInputTokens === null || controlInputTokens === null)
+      ) {
+        ungradedRuns += 1;
+        continue;
+      }
       completePairs += 1;
       ultrathinkingAccuracy.push(ultraOutcome);
       noMcpAccuracy.push(controlOutcome);
       ratios.push(ultraTokens / controlTokens);
+      if (
+        ultraRun.toolCallCount === 0 &&
+        ultraInputTokens !== null &&
+        controlInputTokens !== null
+      ) {
+        noCallInputOverheads.push(ultraInputTokens - controlInputTokens);
+      }
     }
   }
 
   const toolCallRate = expectedUltraRuns === 0 ? null : toolCalls / expectedUltraRuns;
   const medianTokenRatio = median(ratios);
+  const medianNoCallInputOverheadTokens = median(noCallInputOverheads);
+  const tokenCriterionValue =
+    tokenCriterion.kind === "median-token-ratio"
+      ? medianTokenRatio
+      : medianNoCallInputOverheadTokens;
   const noMcpMean = average(noMcpAccuracy);
   const ultrathinkingMean = average(ultrathinkingAccuracy);
   const accuracyDrop =
@@ -486,11 +530,16 @@ export function computeEasyTaskCheck(
     ungradedRuns === 0 &&
     duplicateRuns === 0;
   let status: EasyTaskCheckResult["status"];
-  if (!isComplete || toolCallRate === null || medianTokenRatio === null || accuracyDrop === null) {
+  if (
+    !isComplete ||
+    toolCallRate === null ||
+    tokenCriterionValue === null ||
+    accuracyDrop === null
+  ) {
     status = "inconclusive";
   } else if (
     toolCallRate <= maximumToolCallRate &&
-    medianTokenRatio <= maximumMedianTokenRatio &&
+    tokenCriterionValue <= tokenCriterion.maximum &&
     accuracyDrop <= 0
   ) {
     status = "passed";
@@ -508,11 +557,20 @@ export function computeEasyTaskCheck(
     duplicateRuns,
     toolCallRate,
     medianTokenRatio,
+    medianNoCallInputOverheadTokens,
+    tokenCriterion: {
+      kind: tokenCriterion.kind,
+      value: tokenCriterionValue,
+      maximum: tokenCriterion.maximum,
+    },
     noMcpAccuracy: noMcpMean,
     ultrathinkingAccuracy: ultrathinkingMean,
     accuracyDrop,
     maximumToolCallRate,
-    maximumMedianTokenRatio,
+    maximumMedianTokenRatio:
+      tokenCriterion.kind === "median-token-ratio" ? tokenCriterion.maximum : null,
+    maximumMedianNoCallInputOverheadTokens:
+      tokenCriterion.kind === "median-no-call-input-overhead" ? tokenCriterion.maximum : null,
     status,
   };
 }
@@ -678,7 +736,10 @@ export function buildFrozenEvaluationReport(
         expectedRepeats,
         phase: "easy",
         maximumToolCallRate: manifest.policy.easyMaximumToolCallRate,
-        maximumMedianTokenRatio: manifest.policy.easyMaximumMedianTokenRatio,
+        tokenCriterion: {
+          kind: "median-token-ratio",
+          maximum: manifest.policy.easyMaximumMedianTokenRatio,
+        },
       }),
     );
   }

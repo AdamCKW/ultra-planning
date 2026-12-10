@@ -10,9 +10,14 @@ import { jsonValueSchema, parseJsonLines, readJsonFile } from "../shared/json.js
 import { evalRunResultSchema } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
 
-import type { PairedComparisonResult } from "../analysis/scoring.js";
+import type { EasyTaskCheckResult, PairedComparisonResult } from "../analysis/scoring.js";
 import type { ChatGPTPlanSlot } from "../run/config.js";
 import type { Condition, EvalRunResult, EvalTask } from "../shared/schema.js";
+
+const LUNA_EASY_POLICY = {
+  maximumToolCallRate: 0.2,
+  maximumMedianNoCallInputOverheadTokens: 400,
+} as const;
 
 const corpusSchema = z.object({
   version: z.literal(1),
@@ -98,6 +103,7 @@ function usageByCondition(rows: readonly EvalRunResult[]): Record<Condition, Con
 
 export interface EasyTokenOverhead {
   noCallOverheadTokens: number | null;
+  medianNoCallInputOverheadTokens: number | null;
   callingTrialExtraTokens: number | null;
   cacheAdjustedTokenCost: number | null;
   noCallTrials: number;
@@ -213,6 +219,7 @@ export function easyTokenOverhead(options: {
   const expectedPairs = options.taskIds.length * options.expectedRepeats;
   return {
     noCallOverheadTokens: average(noCallOverheads),
+    medianNoCallInputOverheadTokens: median(noCallOverheads),
     callingTrialExtraTokens: average(callingTrialExtras),
     cacheAdjustedTokenCost: average(cacheAdjustedCosts),
     noCallTrials,
@@ -232,17 +239,31 @@ export function buildLunaUsageReport(options: {
 }): {
   hardUsageByCondition: Record<Condition, ConditionUsage>;
   easyUsageByCondition: Record<Condition, ConditionUsage>;
+  easy: EasyTaskCheckResult;
   easyTokenOverhead: EasyTokenOverhead;
 } {
+  const tokenOverhead = easyTokenOverhead({
+    rows: options.easyRows,
+    taskIds: options.easyTaskIds,
+    modelSlot: options.modelSlot,
+    expectedRepeats: options.expectedRepeats,
+  });
+  const easy = computeEasyTaskCheck(options.easyRows, {
+    modelSlot: options.modelSlot,
+    taskIds: options.easyTaskIds,
+    expectedRepeats: options.expectedRepeats,
+    phase: "easy",
+    maximumToolCallRate: LUNA_EASY_POLICY.maximumToolCallRate,
+    tokenCriterion: {
+      kind: "median-no-call-input-overhead",
+      maximum: LUNA_EASY_POLICY.maximumMedianNoCallInputOverheadTokens,
+    },
+  });
   return {
     hardUsageByCondition: usageByCondition(options.hardRows),
     easyUsageByCondition: usageByCondition(options.easyRows),
-    easyTokenOverhead: easyTokenOverhead({
-      rows: options.easyRows,
-      taskIds: options.easyTaskIds,
-      modelSlot: options.modelSlot,
-      expectedRepeats: options.expectedRepeats,
-    }),
+    easy: tokenOverhead.status === "complete" ? easy : { ...easy, status: "inconclusive" },
+    easyTokenOverhead: tokenOverhead,
   };
 }
 
@@ -377,14 +398,7 @@ async function main(directory: string): Promise<void> {
         compare(hard.tasks.filter((task) => task.category === category).map((task) => task.id)),
       ]),
     ),
-    easy: computeEasyTaskCheck(easy.rows, {
-      modelSlot: easy.model.id,
-      taskIds: easy.tasks.map((task) => task.id),
-      phase: easy.phase,
-      expectedRepeats: easy.model.repeats,
-      maximumToolCallRate: 0.2,
-      maximumMedianTokenRatio: 1.5,
-    }),
+    easy: usageReport.easy,
     hardUsageByCondition: usageReport.hardUsageByCondition,
     easyUsageByCondition: usageReport.easyUsageByCondition,
     easyTokenOverhead: usageReport.easyTokenOverhead,
