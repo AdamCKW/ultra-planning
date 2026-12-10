@@ -157,7 +157,7 @@ async function withSessionLock<T>(directory: string, useSession: () => Promise<T
       } catch (error) {
         if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
         if (performance.now() >= deadline) {
-          throw new Error("Another Ultra Planning run is still updating the ChatGPT session.");
+          throw new Error("Another Chronovex MCP run is still updating the ChatGPT session.");
         }
         await delay(75);
       }
@@ -173,7 +173,7 @@ function parseRegistration(contents: string | undefined): Registration | undefin
   try {
     return registrationSchema.parse(JSON.parse(contents));
   } catch {
-    throw new Error("The local Ultra Planning ChatGPT registration is invalid.");
+    throw new Error("The local Chronovex MCP ChatGPT registration is invalid.");
   }
 }
 
@@ -237,12 +237,12 @@ async function receiveAuthorization({
       clientIds.length <= 1 &&
       clientId.success
     ) {
-      response.end("Return to Ultra Planning to finish sign-in.");
+      response.end("Return to Chronovex MCP to finish sign-in.");
       callback.resolve({ code, clientId: clientId.data });
       return;
     }
 
-    response.writeHead(400).end("Sign-in failed. Return to Ultra Planning.");
+    response.writeHead(400).end("Sign-in failed. Return to Chronovex MCP.");
     callback.reject(new Error(failure));
   });
 
@@ -272,7 +272,7 @@ async function receiveAuthorization({
       code_challenge: codeChallenge,
     }).toString();
     if (registration === undefined)
-      authorizationUrl.searchParams.set("agent_name_hint", "Ultra Planning");
+      authorizationUrl.searchParams.set("agent_name_hint", "Chronovex MCP");
     onAuthorizationUrl?.(authorizationUrl);
     process.stderr.write(
       `Continue with ChatGPT by opening this URL in your browser.\n${authorizationUrl.toString()}\n`,
@@ -415,7 +415,7 @@ async function verifyIdentity({
 
 function requirePlanScope(scope: string | undefined): asserts scope is string {
   if (scope === undefined || !scope.split(/\s+/).includes(PLAN_SCOPE)) {
-    throw new Error("ChatGPT did not grant chatgpt.tokens.use.direct to Ultra Planning.");
+    throw new Error("ChatGPT did not grant chatgpt.tokens.use.direct to Chronovex MCP.");
   }
 }
 
@@ -448,13 +448,13 @@ async function readSession(path: string): Promise<Session | undefined> {
     !file.isFile() ||
     (process.getuid !== undefined && (file.uid !== process.getuid() || (file.mode & 0o077) !== 0))
   ) {
-    throw new Error("The local Ultra Planning ChatGPT session file must be owner-only.");
+    throw new Error("The local Chronovex MCP ChatGPT session file must be owner-only.");
   }
   const contents = await readFile(path, "utf8");
   try {
     return sessionSchema.parse(JSON.parse(contents));
   } catch {
-    throw new Error("The local Ultra Planning ChatGPT session is invalid.");
+    throw new Error("The local Chronovex MCP ChatGPT session is invalid.");
   }
 }
 
@@ -462,9 +462,7 @@ async function verifyRotation(path: string, pending: PendingSession): Promise<Se
   const { receivedAt, ...tokens } = pending;
   const fingerprint = await verifyIdentity({ ...tokens, refreshReceivedAt: receivedAt });
   if (fingerprint !== tokens.accountFingerprint) {
-    throw new Error(
-      "The refreshed ChatGPT account does not match the Ultra Planning registration.",
-    );
+    throw new Error("The refreshed ChatGPT account does not match the Chronovex MCP registration.");
   }
   const ready = { ...tokens, status: "ready" } satisfies Session;
   await saveSession(path, ready);
@@ -569,7 +567,7 @@ async function authorizeSession({
   if (registration !== undefined) {
     if (accountFingerprint !== registration.accountFingerprint) {
       throw new Error(
-        "The signed-in ChatGPT account does not match the selected Ultra Planning registration.",
+        "The signed-in ChatGPT account does not match the selected Chronovex MCP registration.",
       );
     }
   } else {
@@ -580,7 +578,7 @@ async function authorizeSession({
     );
     const saved = parseRegistration(await readOptional(registrationPath));
     if (saved?.clientId !== clientId || saved.accountFingerprint !== accountFingerprint) {
-      throw new Error("Another Ultra Planning run saved a different ChatGPT registration.");
+      throw new Error("Another Chronovex MCP run saved a different ChatGPT registration.");
     }
   }
   const timing = tokenTiming(tokens, requestedAt);
@@ -617,7 +615,7 @@ export async function signInWithChatGPT(options: SignInOptions = {}): Promise<st
     (process.getuid !== undefined &&
       (storage.uid !== process.getuid() || (storage.mode & 0o077) !== 0))
   ) {
-    throw new Error("The local Ultra Planning ChatGPT configuration directory must be owner-only.");
+    throw new Error("The local Chronovex MCP ChatGPT configuration directory must be owner-only.");
   }
 
   return await withSessionLock(directory, async () => {
@@ -635,7 +633,7 @@ export async function signInWithChatGPT(options: SignInOptions = {}): Promise<st
       hostId === undefined ||
       !/^urn:uuid:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(hostId)
     ) {
-      throw new Error("The local Ultra Planning ChatGPT host ID is invalid.");
+      throw new Error("The local Chronovex MCP ChatGPT host ID is invalid.");
     }
     if (session !== undefined) {
       if (
@@ -643,9 +641,7 @@ export async function signInWithChatGPT(options: SignInOptions = {}): Promise<st
         session.clientId !== registration?.clientId ||
         session.accountFingerprint !== registration.accountFingerprint
       ) {
-        throw new Error(
-          "The local ChatGPT session does not match the Ultra Planning registration.",
-        );
+        throw new Error("The local ChatGPT session does not match the Chronovex MCP registration.");
       }
       const ready =
         session.status === "pending" ? await verifyRotation(sessionPath, session) : session;

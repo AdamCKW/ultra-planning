@@ -188,7 +188,7 @@ afterAll(() => {
   server.close();
 });
 
-it("registers Ultra Planning and resumes the saved session without another exchange", async () => {
+it("registers Chronovex MCP and resumes the saved session without another exchange", async () => {
   await using directory = await createTempDirectory();
   vi.stubEnv("XDG_CONFIG_HOME", directory.path);
   const first = await startSignIn();
@@ -196,7 +196,7 @@ it("registers Ultra Planning and resumes the saved session without another excha
   expect((await callback(first.authorization, { state: "wrong" })).status).toBe(400);
   expect(firstRequests).toHaveLength(0);
   const response = await callback(first.authorization, { client_id: clientId });
-  expect(await response.text()).toBe("Return to Ultra Planning to finish sign-in.");
+  expect(await response.text()).toBe("Return to Chronovex MCP to finish sign-in.");
   await expect(first.result).resolves.toBe(bearer);
   expect(firstRequests).toHaveLength(1);
 
@@ -211,7 +211,7 @@ it("registers Ultra Planning and resumes the saved session without another excha
     planScope,
   ]);
   expect(parameter(first.authorization, "client_id")).toBe("dynamic_agent_client");
-  expect(parameter(first.authorization, "agent_name_hint")).toBe("Ultra Planning");
+  expect(parameter(first.authorization, "agent_name_hint")).toBe("Chronovex MCP");
   expect(parameter(first.authorization, "code_challenge_method")).toBe("S256");
   const hostId = parameter(first.authorization, "ext_agent_host_id");
   expect(hostId).toMatch(/^urn:uuid:/);
@@ -258,7 +258,7 @@ it("registers Ultra Planning and resumes the saved session without another excha
   const changedRequests = serveAuthorization({ ...changed, subject: "different-test-account" });
   await (await callback(changed.authorization)).text();
   await expect(changed.result).rejects.toThrow(
-    "does not match the selected Ultra Planning registration",
+    "does not match the selected Chronovex MCP registration",
   );
   expect(changedRequests).toHaveLength(1);
   expect(await readFile(registrationPath, "utf8")).toBe(registration);

@@ -1,7 +1,7 @@
 import { definePlugin } from "vite-plus/lint/plugins";
 
 export default definePlugin({
-  meta: { name: "ultra-planning" },
+  meta: { name: "chronovex-mcp" },
   rules: {
     "restricted-typescript-syntax": {
       create(context) {

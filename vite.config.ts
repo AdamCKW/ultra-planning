@@ -34,7 +34,7 @@ export default defineConfig({
     },
     ignorePatterns: ["dist/**", "coverage/**", "eval/fixtures/out/**"],
     rules: {
-      "ultra-planning/restricted-typescript-syntax": "error",
+      "chronovex-mcp/restricted-typescript-syntax": "error",
       "typescript/no-explicit-any": "error",
       "typescript/no-non-null-assertion": "error",
       "typescript/consistent-type-assertions": ["error", { assertionStyle: "never" }],
