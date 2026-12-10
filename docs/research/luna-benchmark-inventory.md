@@ -1,6 +1,6 @@
 # Benchmarks for Luna with reasoning set to none
 
-I recommend a larger, paired suite built around **BBEH Mini, NATURAL PLAN Meeting Planning, seeded constraint problems, and evidence-backed debugging**. Add **IFBench** as a public instruction-following check. Use **When2Call** and **BFCL** to diagnose tool selection and transport. The AA headline suites help identify blind spots, but many measure a different system or rely on private data and specialist grading. [AA methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking) · [Existing corpus rules](../eval/README.md)
+I recommend a larger, paired suite built around **BBEH Mini, NATURAL PLAN Meeting Planning, seeded constraint problems, and evidence-backed debugging**. Add **IFBench** as a public instruction-following check. Use **When2Call** and **BFCL** to diagnose tool selection and transport. The AA headline suites help identify blind spots, but many measure a different system or rely on private data and specialist grading. [AA methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking) · [Existing corpus rules](../../eval/README.md)
 
 The last Luna run was a useful smoke test. With no MCP and with Ultra Planning available, Luna solved the same eight of 14 tasks and made zero MCP calls. Six no-MCP misses argue against a ceiling across the whole set. Fourteen tasks and zero calls tell us little about how Luna uses planning support. A larger suite needs both difficulty and opportunities for the tool to help. [Recorded Luna run](luna-revision-eval.md)
 
@@ -97,7 +97,7 @@ NVIDIA's public [When2Call](https://huggingface.co/datasets/nvidia/When2Call) re
 
 ## A larger comparison for Ultra Planning
 
-The table proposes a project-specific 200-task cohort. The counts are design targets. BBEH and NATURAL PLAN already have entries in the corpus catalog. Seeded tasks and debugging need new candidates and validation before they can enter a frozen scored corpus. Keep the existing corpus's category rules intact. [Source catalog](../eval/analysis/corpus.ts) · [Debugging fixture](../eval/debugging/README.md)
+The table proposes a project-specific 200-task cohort. The counts are design targets. BBEH and NATURAL PLAN already have entries in the corpus catalog. Seeded tasks and debugging need new candidates and validation before they can enter a frozen scored corpus. Keep the existing corpus's category rules intact. [Source catalog](../../eval/analysis/corpus.ts) · [Debugging fixture](../../eval/debugging/README.md)
 
 | Target | Cases | What the slice should expose |
 | --- | ---: | --- |

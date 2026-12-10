@@ -2,7 +2,7 @@
 
 ## Method
 
-On November 25, 2026, the eval runner sent the same 14 task prompts to GPT-6 Luna using the ChatGPT plan. It set reasoning effort to `none` and requested Standard processing. It ran each task once per Condition in the same invocation, with the same system prompt and a four-request limit per trial. The deterministic graders used the same answer keys throughout. See the [run configuration](../eval/revision/run.luna.json) and [scenario file](../eval/revision/tasks.jsonl).
+On November 25, 2026, the eval runner sent the same 14 task prompts to GPT-6 Luna using the ChatGPT plan. It set reasoning effort to `none` and requested Standard processing. It ran each task once per Condition in the same invocation, with the same system prompt and a four-request limit per trial. The deterministic graders used the same answer keys throughout. See the [run configuration](../../eval/revision/run.luna.json) and [scenario file](../../eval/revision/tasks.jsonl).
 
 The primary comparison pairs `no-mcp` with `ultrathinking` by task. It measures what happens when the model can call Ultra Planning. Tool-call logs show whether Luna used MCP. Revision logs show whether the gate triggered and whether a second answer changed the grade.
 
