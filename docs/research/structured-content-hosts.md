@@ -1,6 +1,6 @@
 # What hosts put in the model's context when a tool returns both `content` and `structuredContent`
 
-Follow-up to `research/mcp-spec-and-hosts.md`, which left per-host `content` vs `structuredContent` handling unverified (its "Open questions" section).
+Follow-up to `docs/research/mcp-spec-and-hosts.md`, which left per-host `content` vs `structuredContent` handling unverified (its "Open questions" section).
 Researched 2026-11-03. Each claim is tagged **[verified]** (read in the spec, host source code, or a shipped binary) or **[unverified]** (only secondhand, a staff forum post, or conflicting reports). "Inference" marks my own reasoning.
 
 ## TL;DR

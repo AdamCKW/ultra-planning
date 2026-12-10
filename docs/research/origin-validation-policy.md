@@ -25,4 +25,4 @@ Researched 2026-11-06 against the MCP 2026-07-28 specification and the TypeScrip
 
 ## Decision pointer
 
-The current policy is documented in [Streamable HTTP request checks](../docs/streamable-http.md#request-checks), and the checks run before MCP request handling in [the HTTP transport](../src/transport/http.ts).
+The current policy is documented in [Streamable HTTP request checks](../streamable-http.md#request-checks), and the checks run before MCP request handling in [the HTTP transport](../../src/transport/http.ts).
