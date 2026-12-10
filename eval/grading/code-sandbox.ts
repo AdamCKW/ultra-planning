@@ -42,9 +42,12 @@ export const codeSandboxConfigSchema = z
   .strict();
 export type CodeSandboxConfig = z.infer<typeof codeSandboxConfigSchema>;
 
-interface CodeExecutionRequest {
+export type CodeExecutionLanguage = "python" | "javascript";
+
+export interface CodeExecutionRequest {
   code: string;
   input: string;
+  language: CodeExecutionLanguage;
 }
 
 export type CodeExecutor = (
@@ -61,19 +64,21 @@ interface DockerCommand {
   maximumOutputBytes: number;
 }
 
-const CANDIDATE_FILE = "candidate.py";
-
 export function buildDockerCommand(options: {
   config: CodeSandboxConfig;
   candidateDirectory: string;
   containerIdFile: string;
   dockerConfigDirectory: string;
+  language?: CodeExecutionLanguage;
 }): DockerCommand {
   const config = codeSandboxConfigSchema.parse(options.config);
+  const language = options.language ?? "python";
   if (!path.isAbsolute(options.containerIdFile))
     throw new Error("Docker cidfile path must be absolute.");
   if (options.candidateDirectory.includes(","))
     throw new Error("Candidate directory cannot contain commas for a Docker mount.");
+  const candidateFile = language === "javascript" ? "probe.mjs" : "candidate.py";
+  const runtime = language === "javascript" ? "node" : "python3";
   const mount = `type=bind,source=${options.candidateDirectory},target=/input,readonly`;
   return {
     command: config.command ?? "docker",
@@ -100,9 +105,9 @@ export function buildDockerCommand(options: {
       "--env=HOME=/tmp",
       "--env=PATH=/usr/local/bin:/usr/bin:/bin",
       "--entrypoint",
-      "python3",
+      runtime,
       config.image,
-      `/input/${CANDIDATE_FILE}`,
+      `/input/${candidateFile}`,
     ],
     environment: {
       PATH: process.env["PATH"] ?? "/usr/bin:/bin",
@@ -253,13 +258,15 @@ async function runDocker(
   const candidateDirectory = await mkdtemp(path.join(tmpdir(), "ultrathinking-code-"));
   const dockerConfigDirectory = await mkdtemp(path.join(tmpdir(), "ultrathinking-docker-config-"));
   try {
-    await writeFile(path.join(candidateDirectory, CANDIDATE_FILE), request.code, { mode: 0o444 });
+    const candidateFile = request.language === "javascript" ? "probe.mjs" : "candidate.py";
+    await writeFile(path.join(candidateDirectory, candidateFile), request.code, { mode: 0o444 });
     await chmod(candidateDirectory, 0o755);
     const command = buildDockerCommand({
       config,
       candidateDirectory,
       containerIdFile: path.join(dockerConfigDirectory, "container.cid"),
       dockerConfigDirectory,
+      language: request.language,
     });
     return await execute(command, request.input);
   } catch (error) {
@@ -276,6 +283,14 @@ async function runDocker(
       rm(dockerConfigDirectory, { recursive: true, force: true }),
     ]);
   }
+}
+
+export async function runCodeInSandbox(
+  request: CodeExecutionRequest,
+  config: CodeSandboxConfig,
+  executeCode: CodeExecutor = runDocker,
+): Promise<SandboxExecutionResult> {
+  return await executeCode(request, codeSandboxConfigSchema.parse(config));
 }
 
 interface CodeTestCase {
@@ -298,7 +313,7 @@ export async function gradeCodeCandidate(
   }
   let passedTests = 0;
   for (const testCase of tests) {
-    const result = await executeCode({ code, input: testCase.input }, config);
+    const result = await executeCode({ code, input: testCase.input, language: "python" }, config);
     if (result.status !== "completed") {
       return {
         status: "ungraded",

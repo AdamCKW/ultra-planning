@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildDockerCommand, gradeCodeCandidate } from "../../../eval/grading/code-sandbox.js";
+import {
+  buildDockerCommand,
+  gradeCodeCandidate,
+  runCodeInSandbox,
+} from "../../../eval/grading/code-sandbox.js";
 
 import type {
   CodeSandboxConfig,
@@ -72,6 +76,39 @@ describe("isolated code grader", () => {
         dockerConfigDirectory: "/tmp/docker-config",
       }),
     ).toThrow(/sha256/i);
+  });
+
+  it("runs fixed JavaScript Probes with Node in the isolated sandbox", async () => {
+    const command = buildDockerCommand({
+      config: { ...config, image: `node:24-bookworm-slim@sha256:${"b".repeat(64)}` },
+      candidateDirectory: "/tmp/ultrathinking-probe-fixture",
+      containerIdFile: "/tmp/ultrathinking-docker-config-fixture/container.cid",
+      dockerConfigDirectory: "/tmp/ultrathinking-docker-config-fixture",
+      language: "javascript",
+    });
+    expect(command.args).toContain("node");
+    expect(command.args).toContain("/input/probe.mjs");
+    expect(command.args).toContain("--network=none");
+    expect(command.args).toContain("--read-only");
+
+    let executedLanguage: string | undefined;
+    const result = await runCodeInSandbox(
+      { code: "console.log('{}')", input: "", language: "javascript" },
+      { ...config, image: `node:24-bookworm-slim@sha256:${"b".repeat(64)}` },
+      async (request) => {
+        executedLanguage = request.language;
+        return {
+          status: "completed",
+          exitCode: 0,
+          stdout: "{}\n",
+          stderr: "",
+          reason: null,
+        };
+      },
+    );
+
+    expect(executedLanguage).toBe("javascript");
+    expect(result).toMatchObject({ status: "completed", exitCode: 0, stdout: "{}\n" });
   });
 
   it("grades passing and failing fixtures through an injected sandbox result", async () => {

@@ -7,7 +7,7 @@ This eval measures what happens when GPT-6 Luna can choose to use Ultra Planning
 | Logic       |    40 | BBEH Mini subset                                             |                     2 |
 | Planning    |    40 | NATURAL PLAN Meeting Planning subset                         |                     2 |
 | Constraints |    40 | Seeded purchasing, routing, scheduling, and loading problems |                     2 |
-| Debugging   |    40 | Original cases with deterministic observations               |                     2 |
+| Debugging   |    40 | Task-owned JavaScript Probes executed by the host sandbox    |                     2 |
 | Easy        |    40 | GSM8K test subset                                            |                     1 |
 
 The last request runs with tools disabled if the model reaches it. The paired corpus has 200 tasks and 720 trials. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../docs/research/luna-benchmark-inventory.md) for the source selection rationale.
@@ -21,6 +21,8 @@ node --import tsx eval/luna/prepare.ts
 ```
 
 Preparation downloads pinned public sources into `tmp/luna-planning-v2/cache`. It checks the answer keys with the production graders and writes the task files, run configurations, and `corpus.json`. The manifest records source revisions, attribution, and SHA-256 hashes for the task files, configs, and grader. Preparation makes no model requests.
+
+The hard run config pins the Node image used by the debugging Probes. Every Condition receives the same host `run_probe` tool, which accepts a Probe ID and runs only that task-owned Probe in the sandbox. Probe code stays out of the model prompt. A prompted Investigation run can reuse the debugging task file and sandbox config with a separate system prompt.
 
 ## Check tool use and run the paired comparison
 

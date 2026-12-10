@@ -9,19 +9,31 @@ import {
   streamText,
   type LanguageModel,
   type LanguageModelUsage,
+  type Tool,
+  type ToolSet,
+  tool,
 } from "ai";
 import { countTokens } from "gpt-tokenizer";
 import { z } from "zod";
 
 import { TOOL_NAME } from "../../src/mcp/server.js";
 import { NUDGE_MARKER, thoughtInputSchema } from "../../src/mcp/thought.js";
+import {
+  RUN_PROBE_TOOL_DESCRIPTION,
+  RUN_PROBE_TOOL_NAME,
+  compileDebuggingProbe,
+  debuggingProbeSetSchema,
+  runProbeInputSchema,
+} from "../debugging/probes.js";
+import { runCodeInSandbox } from "../grading/code-sandbox.js";
 import { checkRevisionAnswer, gradeTaskAnswer } from "../grading/graders.js";
-import { jsonValueSchema } from "../shared/json.js";
+import { jsonObjectSchema, jsonValueSchema } from "../shared/json.js";
 import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
 
 import { BudgetLimitError } from "./spend.js";
 
+import type { CodeExecutor } from "../grading/code-sandbox.js";
 import type { TaskGrade } from "../grading/graders.js";
 import type { JsonValue } from "../shared/json.js";
 import type {
@@ -73,6 +85,7 @@ export interface RunEvaluationOptions {
   createModel: ModelFactory;
   previousRows?: readonly EvalRunResult[];
   blockedTaskId?: string;
+  codeExecutor?: CodeExecutor;
   onResult?: (row: EvalRunResult) => void | Promise<void>;
 }
 
@@ -354,6 +367,48 @@ function toolsForCondition(
   }
 }
 
+type ProbeToolOutput = {
+  probeId: string;
+  observation: z.infer<typeof jsonObjectSchema>;
+};
+type ProbeTool = Tool<z.infer<typeof runProbeInputSchema>, ProbeToolOutput>;
+
+function probeToolForTask(
+  task: EvalTask,
+  config: EvaluationConfig,
+  codeExecutor: CodeExecutor | undefined,
+): ProbeTool | undefined {
+  if (task.graderId !== "debugging-diagnosis-v1" || task.graderData === undefined) return undefined;
+  const probeSet = debuggingProbeSetSchema.parse(task.graderData);
+  return tool({
+    description: RUN_PROBE_TOOL_DESCRIPTION,
+    inputSchema: runProbeInputSchema,
+    execute: async ({ probeId }) => {
+      const probe = probeSet.probes.find((candidate) => candidate.id === probeId);
+      if (probe === undefined) throw new Error(`Unknown task-owned Probe ID: ${probeId}.`);
+      if (config.codeSandbox === undefined) {
+        throw new Error("No pinned isolated code sandbox is configured for this Probe.");
+      }
+      const result = await runCodeInSandbox(
+        { code: compileDebuggingProbe(probe), input: "", language: "javascript" },
+        config.codeSandbox,
+        codeExecutor,
+      );
+      if (result.status !== "completed" || result.exitCode !== 0) {
+        throw new Error(result.reason ?? `Probe exited with code ${String(result.exitCode)}.`);
+      }
+
+      let observation: z.infer<typeof jsonObjectSchema>;
+      try {
+        observation = jsonObjectSchema.parse(JSON.parse(result.stdout.trim()));
+      } catch {
+        throw new Error(`Probe ${probeId} did not return JSON output.`);
+      }
+      return { probeId, observation };
+    },
+  });
+}
+
 function rowIdentity(
   config: EvaluationConfig,
   slot: ModelSlot,
@@ -482,9 +537,10 @@ async function runTaskCondition(options: {
   repeat: number;
   model: LanguageModel;
   ledger: BudgetLedger;
+  codeExecutor?: CodeExecutor;
 }): Promise<EvalRunResult> {
   type McpToolSet = Awaited<ReturnType<MCPClient["tools"]>>;
-  const { config, task, slot, condition, repeat, model, ledger } = options;
+  const { config, task, slot, condition, repeat, model, ledger, codeExecutor } = options;
   const startedAt = Date.now();
   const reservationByStep = new Map<number, ReservationRecord>();
   const definitionTelemetryByStep = new Map<number, ToolDefinitionTelemetry>();
@@ -493,9 +549,19 @@ async function runTaskCondition(options: {
   const calls: ToolCallRecord[] = [];
   let client: MCPClient | undefined;
   let toolList: ListToolsResult | undefined;
-  let tools: McpToolSet | undefined;
+  let mcpTools: McpToolSet | undefined;
+  let tools: ToolSet | undefined;
   const runFlags = { isBudgetExhausted: false };
   const conditionTools = toolsForCondition(config, condition);
+  const probeTool = probeToolForTask(task, config, codeExecutor);
+  const probeToolDefinition: JsonValue | undefined =
+    probeTool === undefined
+      ? undefined
+      : {
+          name: RUN_PROBE_TOOL_NAME,
+          description: RUN_PROBE_TOOL_DESCRIPTION,
+          inputSchema: jsonValueSchema.parse(z.toJSONSchema(runProbeInputSchema)),
+        };
   let generatedText = "";
   let stepCount = 0;
   let activeStepNumber = 0;
@@ -642,31 +708,47 @@ async function runTaskCondition(options: {
         return result;
       };
       toolList = await listAllToolDefinitions(client);
-      tools = client.toolsFromDefinitions(toolList);
-      if (slot.provider === "openai-chatgpt-plan") {
-        tools = Object.fromEntries(
-          Object.entries(tools).map(([name, tool]) => [
-            name,
-            {
-              ...tool,
-              providerOptions: {
-                openai: {
-                  namespace: {
-                    name: "local_tools",
-                    description: "Tools for working through tasks.",
-                  },
+      mcpTools = client.toolsFromDefinitions(toolList);
+    }
+
+    const toolDefinitions: JsonValue[] = [
+      ...(toolList?.tools.map((definition) => jsonValueSchema.parse(definition)) ?? []),
+      ...(probeToolDefinition === undefined ? [] : [probeToolDefinition]),
+    ];
+    const serializedToolList =
+      toolList === undefined
+        ? undefined
+        : z.record(z.string(), jsonValueSchema).parse(jsonValueSchema.parse(toolList));
+    const toolDescriptions: JsonValue =
+      serializedToolList === undefined
+        ? toolDefinitions
+        : {
+            ...serializedToolList,
+            tools: toolDefinitions,
+          };
+    const allTools: ToolSet = {
+      ...mcpTools,
+      ...(probeTool === undefined ? {} : { [RUN_PROBE_TOOL_NAME]: probeTool }),
+    };
+    if (Object.keys(allTools).length > 0) tools = allTools;
+    if (slot.provider === "openai-chatgpt-plan" && tools !== undefined) {
+      tools = Object.fromEntries(
+        Object.entries(tools).map(([name, definition]) => [
+          name,
+          {
+            ...definition,
+            providerOptions: {
+              openai: {
+                namespace: {
+                  name: "local_tools",
+                  description: "Tools for working through tasks.",
                 },
               },
             },
-          ]),
-        );
-      }
+          },
+        ]),
+      );
     }
-
-    const toolDescriptions: JsonValue =
-      toolList === undefined ? [] : jsonValueSchema.parse(toolList);
-    const toolDefinitions: JsonValue =
-      toolList === undefined ? [] : jsonValueSchema.parse(toolList.tools);
 
     const generated = await generateTurn({
       ...generationOptions,
@@ -823,7 +905,7 @@ async function runTaskCondition(options: {
 }
 
 export async function runEvaluation(options: RunEvaluationOptions): Promise<RunEvaluationResult> {
-  const { config, tasks, ledger, createModel, onResult } = options;
+  const { config, tasks, ledger, createModel, codeExecutor, onResult } = options;
   const rows = [...(options.previousRows ?? [])];
   const schedule = config.models.flatMap((slot) =>
     tasks.flatMap((task) =>
@@ -875,7 +957,16 @@ export async function runEvaluation(options: RunEvaluationOptions): Promise<RunE
         throw block;
       }
       const model = createModel(slot, modelContext);
-      row = await runTaskCondition({ config, task, slot, condition, repeat, model, ledger });
+      row = await runTaskCondition({
+        config,
+        task,
+        slot,
+        condition,
+        repeat,
+        model,
+        ledger,
+        ...(codeExecutor !== undefined && { codeExecutor }),
+      });
     } catch (error) {
       const formatted = formatError(error);
       row = {
