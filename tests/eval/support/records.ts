@@ -1,6 +1,7 @@
 import { CORPUS_SOURCES, createFrozenAnalysisManifest } from "../../../eval/analysis/corpus.js";
 import { baselineFixtureServer } from "../../../eval/fixtures/servers.js";
 import { EASY_CONDITIONS, SCORED_CONDITIONS } from "../../../eval/shared/schema.js";
+import { sha256 } from "../../../eval/shared/utilities.js";
 import { serverCommand } from "../../support/server-command.js";
 
 import type {
@@ -11,6 +12,8 @@ import type {
 } from "../../../eval/analysis/corpus.js";
 import type { ApiModelSlot, EvaluationConfig } from "../../../eval/run/config.js";
 import type { Condition, EvalRunResult } from "../../../eval/shared/schema.js";
+
+const emptyToolDefinitionsSha256 = sha256("[]");
 
 export const fixtureSlot: ApiModelSlot = {
   id: "fixture-model",
@@ -66,6 +69,11 @@ export function runRow(overrides: Partial<EvalRunResult> = {}): EvalRunResult {
     errorKind: correct === null ? "Error" : null,
     toolCallCount: 0,
     toolCalled: false,
+    toolDefinitionTokens: 0,
+    toolDefinitionsSha256: sha256(
+      JSON.stringify([{ stepNumber: 0, toolDefinitionsSha256: emptyToolDefinitionsSha256 }]),
+    ),
+    isErrorCount: 0,
     thoughtCount: 0,
     markedNudgeCount: 0,
     checkTransitions: [],
@@ -74,6 +82,9 @@ export function runRow(overrides: Partial<EvalRunResult> = {}): EvalRunResult {
         stepNumber: 0,
         finishReason: "stop",
         toolCalls: [],
+        toolDefinitionTokens: 0,
+        toolDefinitionsSha256: emptyToolDefinitionsSha256,
+        isErrorCount: 0,
         usage: {
           inputTokens: 100,
           outputTokens: 10,

@@ -10,6 +10,7 @@ import {
   type LanguageModel,
   type LanguageModelUsage,
 } from "ai";
+import { countTokens } from "gpt-tokenizer";
 import { z } from "zod";
 
 import { TOOL_NAME } from "../../src/mcp/server.js";
@@ -17,6 +18,7 @@ import { NUDGE_MARKER, thoughtInputSchema } from "../../src/mcp/thought.js";
 import { checkRevisionAnswer, gradeTaskAnswer } from "../grading/graders.js";
 import { jsonValueSchema } from "../shared/json.js";
 import { BASELINE_TOOL_NAME } from "../shared/schema.js";
+import { sha256 } from "../shared/utilities.js";
 
 import { BudgetLimitError } from "./spend.js";
 
@@ -34,7 +36,7 @@ import type {
 } from "../shared/schema.js";
 import type { ApiModelSlot, EvaluationConfig, ModelSlot, StdioServerConfig } from "./config.js";
 import type { BudgetLedger, BudgetSnapshot } from "./spend.js";
-import type { MCPClient } from "@ai-sdk/mcp";
+import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp";
 
 export interface ModelContext {
   condition: Condition;
@@ -99,6 +101,26 @@ interface FormattedError {
   kind: string;
 }
 
+interface ToolDefinitionTelemetry {
+  tokens: number;
+  sha256: string;
+}
+
+const EMPTY_TOOL_DEFINITION_TELEMETRY: ToolDefinitionTelemetry = {
+  tokens: 0,
+  sha256: sha256("[]"),
+};
+
+async function listAllToolDefinitions(client: MCPClient): Promise<ListToolsResult> {
+  let page = await client.listTools();
+  const tools = [...page.tools];
+  while (page.nextCursor !== undefined) {
+    page = await client.listTools({ params: { cursor: page.nextCursor } });
+    tools.push(...page.tools);
+  }
+  return { ...page, tools };
+}
+
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- JavaScript can throw any value.
 export function formatError<Thrown>(error: Thrown): FormattedError {
   if (APICallError.isInstance(error)) {
@@ -152,6 +174,14 @@ function estimateInputTokens(
   });
   const serializedBytes = Buffer.byteLength(serializedRequest, "utf8");
   return serializedBytes + REQUEST_FRAMING_TOKEN_ALLOWANCE;
+}
+
+function toolDefinitionTelemetry(definitions: JsonValue): ToolDefinitionTelemetry {
+  const serialized = JSON.stringify(definitions);
+  return {
+    tokens: Array.isArray(definitions) && definitions.length === 0 ? 0 : countTokens(serialized),
+    sha256: sha256(serialized),
+  };
 }
 
 function estimateRequestCostUsd(inputTokens: number, slot: ApiModelSlot): number {
@@ -457,14 +487,18 @@ async function runTaskCondition(options: {
   const { config, task, slot, condition, repeat, model, ledger } = options;
   const startedAt = Date.now();
   const reservationByStep = new Map<number, ReservationRecord>();
+  const definitionTelemetryByStep = new Map<number, ToolDefinitionTelemetry>();
+  const isErrorCountsByStep = new Map<number, number>();
   const stepRecords: StepLog[] = [];
   const calls: ToolCallRecord[] = [];
   let client: MCPClient | undefined;
+  let toolList: ListToolsResult | undefined;
   let tools: McpToolSet | undefined;
   const runFlags = { isBudgetExhausted: false };
   const conditionTools = toolsForCondition(config, condition);
   let generatedText = "";
   let stepCount = 0;
+  let activeStepNumber = 0;
   let lastFinishReason: string | undefined;
   let errorDetails: FormattedError | undefined;
   let settlementError: FormattedError | undefined;
@@ -502,15 +536,22 @@ async function runTaskCondition(options: {
   function stepAccounting(
     stepOffset: number,
     toolDescriptions: JsonValue,
+    toolDefinitions: JsonValue,
     reserveFinalAnswer = false,
   ): Pick<Parameters<typeof generateText>[0], "prepareStep" | "onStepEnd"> {
+    const availableDefinitions = toolDefinitionTelemetry(toolDefinitions);
     return {
       prepareStep: async ({ stepNumber, messages }) => {
         assertBudgetSettled();
         const finalStep = reserveFinalAnswer && stepOffset + stepNumber === config.maxSteps - 1;
         const stepSettings = finalStep ? { toolChoice: "none" as const, activeTools: [] } : {};
-        if (slot.provider === "openai-chatgpt-plan") return stepSettings;
         const globalStep = stepOffset + stepNumber;
+        activeStepNumber = globalStep;
+        definitionTelemetryByStep.set(
+          globalStep,
+          finalStep ? EMPTY_TOOL_DEFINITION_TELEMETRY : availableDefinitions,
+        );
+        if (slot.provider === "openai-chatgpt-plan") return stepSettings;
         const requestId = [
           config.runId,
           slot.id,
@@ -545,12 +586,18 @@ async function runTaskCondition(options: {
           (count, result) => count + countMarkedNudges(jsonValueSchema.parse(result.output)),
           0,
         );
+        const stepIsErrorCount = isErrorCountsByStep.get(globalStep) ?? 0;
+        const definitionTelemetry =
+          definitionTelemetryByStep.get(globalStep) ?? EMPTY_TOOL_DEFINITION_TELEMETRY;
         calls.push(...stepCalls);
         markedNudgeCount += stepNudges;
         stepRecords.push({
           stepNumber: globalStep,
           finishReason: step.finishReason,
           toolCalls: stepCalls,
+          toolDefinitionTokens: definitionTelemetry.tokens,
+          toolDefinitionsSha256: definitionTelemetry.sha256,
+          isErrorCount: stepIsErrorCount,
           usage,
           estimatedCostUsd: reservation?.estimatedCostUsd ?? 0,
           actualCostUsd: actualCost,
@@ -583,7 +630,19 @@ async function runTaskCondition(options: {
         clientName: "ultrathinking-evaluation-harness",
         version: "1.0.0",
       });
-      tools = await client.tools();
+      const callTool = client.callTool.bind(client);
+      client.callTool = async (args) => {
+        const result = await callTool(args);
+        if (result.isError === true) {
+          isErrorCountsByStep.set(
+            activeStepNumber,
+            (isErrorCountsByStep.get(activeStepNumber) ?? 0) + 1,
+          );
+        }
+        return result;
+      };
+      toolList = await listAllToolDefinitions(client);
+      tools = client.toolsFromDefinitions(toolList);
       if (slot.provider === "openai-chatgpt-plan") {
         tools = Object.fromEntries(
           Object.entries(tools).map(([name, tool]) => [
@@ -605,7 +664,9 @@ async function runTaskCondition(options: {
     }
 
     const toolDescriptions: JsonValue =
-      client === undefined ? [] : jsonValueSchema.parse(await client.listTools());
+      toolList === undefined ? [] : jsonValueSchema.parse(toolList);
+    const toolDefinitions: JsonValue =
+      toolList === undefined ? [] : jsonValueSchema.parse(toolList.tools);
 
     const generated = await generateTurn({
       ...generationOptions,
@@ -616,6 +677,7 @@ async function runTaskCondition(options: {
       ...stepAccounting(
         0,
         toolDescriptions,
+        toolDefinitions,
         config.reserveFinalAnswer === true && tools !== undefined,
       ),
     });
@@ -653,7 +715,7 @@ async function runTaskCondition(options: {
             },
           ],
           stopWhen: stepCountIs(1),
-          ...stepAccounting(stepCount, []),
+          ...stepAccounting(stepCount, [], []),
         });
         const proposedAnswer = proposal.text.trim();
         if (proposedAnswer.length > 0) revision.proposedAnswer = proposedAnswer;
@@ -720,6 +782,19 @@ async function runTaskCondition(options: {
     finalGrade,
     config.codeSandbox,
   );
+  const toolDefinitionTokens = stepRecords.reduce(
+    (sum, step) => sum + step.toolDefinitionTokens,
+    0,
+  );
+  const isErrorCount = stepRecords.reduce((sum, step) => sum + step.isErrorCount, 0);
+  const toolDefinitionsSha256 = sha256(
+    JSON.stringify(
+      stepRecords.map(({ stepNumber, toolDefinitionsSha256: stepSha256 }) => ({
+        stepNumber,
+        toolDefinitionsSha256: stepSha256,
+      })),
+    ),
+  );
 
   return {
     ...rowIdentity(config, slot, task, condition, repeat),
@@ -730,6 +805,9 @@ async function runTaskCondition(options: {
     errorKind: runFlags.isBudgetExhausted ? "budget-limit" : (errorDetails?.kind ?? null),
     toolCallCount: calls.length,
     toolCalled: calls.length > 0,
+    toolDefinitionTokens,
+    toolDefinitionsSha256,
+    isErrorCount,
     thoughtCount: calls.filter((call) => call.name === conditionTools?.thoughtTool).length,
     markedNudgeCount,
     checkTransitions: checkTransitionRows,
@@ -809,6 +887,9 @@ export async function runEvaluation(options: RunEvaluationOptions): Promise<RunE
         errorKind: formatted.kind,
         toolCallCount: 0,
         toolCalled: false,
+        toolDefinitionTokens: 0,
+        toolDefinitionsSha256: sha256("[]"),
+        isErrorCount: 0,
         thoughtCount: 0,
         markedNudgeCount: 0,
         checkTransitions: [],

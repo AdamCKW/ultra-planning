@@ -7,6 +7,7 @@ import {
   computeEasyTaskCheck,
   computePilotNonInferiorityMargin,
 } from "../../../eval/analysis/scoring.js";
+import { sha256 } from "../../../eval/shared/utilities.js";
 import {
   corpusCandidate,
   frozenFixtureManifest,
@@ -41,6 +42,8 @@ function corpusTask(taskId: string, isEasy = false): CorpusCandidate {
     ? corpusCandidate(taskId, "gsm8k-easy", { graderId: "numeric-exact-v1" })
     : corpusCandidate(taskId, "aime-2026", { graderId: "aime-integer-v1" });
 }
+
+const emptyToolDefinitionsSha256 = sha256("[]");
 
 function reportFixture(): {
   manifest: FrozenAnalysisManifest;
@@ -192,6 +195,9 @@ describe("frozen paired evaluation scoring", () => {
             stepNumber: 1,
             finishReason: "stop",
             toolCalls: [],
+            toolDefinitionTokens: 0,
+            toolDefinitionsSha256: emptyToolDefinitionsSha256,
+            isErrorCount: 0,
             usage: {
               inputTokens: 100,
               outputTokens: 10,
@@ -213,6 +219,9 @@ describe("frozen paired evaluation scoring", () => {
             stepNumber: 1,
             finishReason: "stop",
             toolCalls: [],
+            toolDefinitionTokens: 0,
+            toolDefinitionsSha256: emptyToolDefinitionsSha256,
+            isErrorCount: 0,
             usage: {
               inputTokens: 120,
               outputTokens: 10,
@@ -257,6 +266,9 @@ describe("frozen paired evaluation scoring", () => {
       stepNumber: 1,
       finishReason: "tool-calls",
       toolCalls: [],
+      toolDefinitionTokens: 0,
+      toolDefinitionsSha256: emptyToolDefinitionsSha256,
+      isErrorCount: 0,
       usage: {
         inputTokens: 100,
         outputTokens: 10,

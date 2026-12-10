@@ -1,10 +1,14 @@
+import { createMCPClient } from "@ai-sdk/mcp";
+import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 import { MockLanguageModelV4 } from "ai/test";
+import { countTokens } from "gpt-tokenizer";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createFixtureModel, textAnswer, toolCall } from "../../../eval/fixtures/model.js";
 import { nudgeFixtureServer } from "../../../eval/fixtures/servers.js";
 import { runEvaluation } from "../../../eval/run/runner.js";
 import { MemoryBudgetLedger } from "../../../eval/run/spend.js";
+import { sha256 } from "../../../eval/shared/utilities.js";
 import { TOOL_NAME } from "../../../src/mcp/server.js";
 import { evaluationConfig, fixtureSlot, runRow } from "../support/records.js";
 
@@ -59,6 +63,68 @@ describe("evaluation task runner", () => {
         },
       ],
     );
+  });
+
+  it("records tool-definition tokens and hashes for each request and counts MCP isError results", async () => {
+    const definitionClient = await createMCPClient({
+      transport: new StdioMCPTransport({
+        command: nudgeFixtureServer.command,
+        args: nudgeFixtureServer.args,
+        ...(nudgeFixtureServer.cwd !== undefined && { cwd: nudgeFixtureServer.cwd }),
+        stderr: "inherit",
+      }),
+      clientName: "eval-definition-fixture",
+      version: "1.0.0",
+    });
+    const definitions = (await definitionClient.listTools()).tools;
+    await definitionClient.close();
+    const serializedDefinitions = JSON.stringify(definitions);
+    const expectedDefinitionTokens = countTokens(serializedDefinitions);
+    const expectedDefinitionSha256 = sha256(serializedDefinitions);
+
+    const results = await runEvaluation({
+      config: evaluationConfig({
+        conditions: ["ultrathinking"],
+        models: [{ ...fixtureSlot, repeats: 1 }],
+        maxSteps: 2,
+        ultrathinkingServer: nudgeFixtureServer,
+      }),
+      tasks: [task],
+      ledger: MemoryBudgetLedger.create(9.5),
+      createModel: () =>
+        new MockLanguageModelV4({
+          doGenerate: [
+            toolCall(TOOL_NAME, {
+              kind: "step",
+              content: "Return an MCP isError result.",
+            }),
+            textAnswer("4"),
+          ],
+        }),
+    });
+    const row = results.rows[0];
+    if (row === undefined) throw new Error("Runner must return its fixture row.");
+
+    expect(row.isErrorCount).toBe(1);
+    expect(row.steps.map(({ isErrorCount }) => isErrorCount)).toEqual([1, 0]);
+    expect(row.steps.map(({ toolDefinitionTokens }) => toolDefinitionTokens)).toEqual([
+      expectedDefinitionTokens,
+      expectedDefinitionTokens,
+    ]);
+    expect(row.steps.map(({ toolDefinitionsSha256 }) => toolDefinitionsSha256)).toEqual([
+      expectedDefinitionSha256,
+      expectedDefinitionSha256,
+    ]);
+    expect(row.toolDefinitionTokens).toBe(expectedDefinitionTokens * row.steps.length);
+    const perRequestDefinitionHashes = row.steps.map(({ stepNumber, toolDefinitionsSha256 }) => ({
+      stepNumber,
+      toolDefinitionsSha256,
+    }));
+    expect(row.toolDefinitionsSha256).toBe(sha256(JSON.stringify(perRequestDefinitionHashes)));
+    expect(
+      Math.abs((row.steps[0]?.toolDefinitionTokens ?? 0) - expectedDefinitionTokens) /
+        expectedDefinitionTokens,
+    ).toBeLessThanOrEqual(0.05);
   });
 
   it("reserves the last request for an answer when tool calls continue", async () => {
