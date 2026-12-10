@@ -12,6 +12,8 @@ const SOFT_CAP_THRESHOLD_ENV = "ULTRATHINKING_SOFT_CAP_THRESHOLD";
 const TOOLS_ENV = "ULTRATHINKING_TOOLS";
 const AVAILABLE_TOOL_NAMES = [TOOL_NAME, INVESTIGATION_TOOL_NAME] as const;
 const DEFAULT_TOOL_NAMES = [TOOL_NAME] as const;
+const EASY_TASK_INSTRUCTION =
+  "Answer simple questions, direct lookups, and one-step tasks directly.";
 
 export type ToolName = (typeof AVAILABLE_TOOL_NAMES)[number];
 
@@ -25,7 +27,7 @@ export interface ServerOptions {
   tools?: readonly ToolName[];
 }
 
-const toolDescription = `Use this optional tool to record a Thought for a difficult task with dependent steps. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
+const toolDescription = `Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
 
 Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
 
@@ -86,7 +88,18 @@ export function createServer({
     throw new RangeError("softCapThreshold must be a positive safe integer");
   }
 
-  const server = new McpServer({ name, version });
+  const instructions = [
+    ...(tools.includes(TOOL_NAME)
+      ? ["Use work_through for difficult planning tasks with dependent steps."]
+      : []),
+    ...(tools.includes(INVESTIGATION_TOOL_NAME)
+      ? [
+          "Use investigation for sustained debugging or comparing approaches that need retained Branches and host Observations.",
+        ]
+      : []),
+    EASY_TASK_INSTRUCTION,
+  ].join(" ");
+  const server = new McpServer({ name, version }, { instructions });
 
   if (tools.includes(TOOL_NAME)) {
     server.registerTool(
