@@ -14,6 +14,8 @@ The fixture writes `eval/fixtures/out/fixture-results.jsonl`, a manifest beside 
 
 The local checks cover all Conditions, repeats, successful and incorrect answers, provider failure, the 25-step cap, estimate reservation and budget exhaustion, tool counts, check transitions, Nudge counts, step usage, durable spend carry-over and manifest/results writing. They make no paid provider requests.
 
+The [evidence cohort](evidence/README.md) prepares a pinned 40-task MuSiQue-Full and HoVer dataset and reports answer-only accuracy, citation support precision and recall, investigation call rate, and tokens. Preparation makes no model requests.
+
 ## Answer revision experiment
 
 The [Luna planning comparison](luna/README.md) provides a larger paired `no-mcp` and `ultrathinking` corpus. The answer revision experiment below measures the extra revision conditions.
