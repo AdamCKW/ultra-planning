@@ -12,6 +12,18 @@ import { callWorkThrough } from "../support/work-through-client.js";
 
 import type { ChildProcess } from "node:child_process";
 
+const optionalSchemaDescription = z.string().optional();
+const schemaItem = z.looseObject({ format: optionalSchemaDescription });
+const schemaProperty = z.looseObject({
+  description: optionalSchemaDescription,
+  format: optionalSchemaDescription,
+  items: schemaItem.optional(),
+});
+const investigationToolSchema = z.looseObject({
+  type: z.literal("object"),
+  properties: z.record(z.string(), schemaProperty),
+});
+
 async function findAvailablePort(): Promise<number> {
   const server = createTcpServer();
   await new Promise<void>((resolve, reject) => {
@@ -158,7 +170,19 @@ describe("CLI over Streamable HTTP", () => {
     const investigationTool = (await client.listTools()).tools.find(
       ({ name }) => name === "investigation",
     );
-    expect(investigationTool?.annotations).toMatchObject({ destructiveHint: true });
+    if (investigationTool === undefined) {
+      throw new Error("Investigation tool was not listed over HTTP");
+    }
+    expect(investigationTool.annotations).toMatchObject({ destructiveHint: true });
+    const investigationSchema = investigationToolSchema.parse(investigationTool.inputSchema);
+    const serializedSchema = JSON.stringify(investigationTool.inputSchema);
+    expect(serializedSchema).not.toContain('"oneOf"');
+    expect(serializedSchema).not.toContain('"pattern"');
+    expect(investigationSchema.properties["scopeId"]?.format).toBe("uuid");
+    expect(investigationSchema.properties["observationIds"]?.items?.format).toBe("uuid");
+    expect(investigationSchema.properties["action"]?.description).toContain(
+      "list: scopeId [offset, limit]",
+    );
 
     type InvestigationCallResult = Awaited<ReturnType<Client["callTool"]>>;
     const call = async (

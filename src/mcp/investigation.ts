@@ -41,20 +41,14 @@ const page = {
     .max(maxThoughts)
     .default(0)
     .describe("Pass the previous page's nextOffset to read the next page."),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(10)
-    .default(5)
-    .describe("Maximum number of items to return on this page."),
+  limit: z.number().int().min(1).max(10).default(5),
 };
 const target = { investigationId: investigationIdSchema };
 const branchTarget = { ...target, branchId: branchIdSchema };
 const advance = {
   ...branchTarget,
   expectedThoughtId: thoughtIdSchema.describe(
-    "Use the latest Thought ID for this Branch (currentThoughtId in a Branch summary).",
+    "Use currentThoughtId from the Branch in inspect or from your last write result.",
   ),
 };
 const observationFields = {
@@ -75,15 +69,17 @@ const observationFields = {
     .optional()
     .describe("Supply all three fields to match previous runs on this Branch."),
 };
-const observation = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("probe"), ...observationFields }),
-  z.strictObject({
-    kind: z.literal("check"),
-    ...observationFields,
-    claim: field.describe("State the specific claim the Check tested."),
-    source: field.describe("Name the evidence source, such as command output or a test result."),
-  }),
-]);
+const observation = z
+  .discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("probe"), ...observationFields }),
+    z.strictObject({
+      kind: z.literal("check"),
+      ...observationFields,
+      claim: field.describe("State the specific claim the Check tested."),
+      source: field.describe("Name the evidence source, such as command output or a test result."),
+    }),
+  ])
+  .describe("Record the host-reported Probe or Check outcome.");
 
 const openAction = z.strictObject({
   action: z.literal("open"),
@@ -158,30 +154,247 @@ const httpActions = z.discriminatedUnion("action", [
   deleteAction.extend({ scopeId: investigationScopeIdSchema }),
 ]);
 
+type JsonSchema = z.core.JSONSchema.JSONSchema;
+type JsonSchemaValue = z.core.JSONSchema._JSONSchema;
+type JsonSchemaLiteral = Exclude<JsonSchema["const"], undefined>;
+
+function jsonSchemaObject(value: JsonSchemaValue | undefined): JsonSchema {
+  if (value === undefined || typeof value === "boolean") {
+    return {};
+  }
+  return value;
+}
+
+function unionVariants(schema: JsonSchema): JsonSchema[] {
+  return schema.oneOf ?? [];
+}
+
+function requiredFields(variant: JsonSchema, discriminator: string): string[] {
+  return (variant.required ?? []).filter((name) => name !== discriminator);
+}
+
+function describeActionContract(actionJson: JsonSchema, actionNames: readonly string[]): string {
+  const lines = unionVariants(actionJson).map((variant, index) => {
+    const properties = variant.properties ?? {};
+    const actionValue = jsonSchemaObject(properties["action"]).const;
+    const actionName = typeof actionValue === "string" ? actionValue : (actionNames[index] ?? "");
+    const required = requiredFields(variant, "action");
+    const optional = Object.keys(properties).filter(
+      (name) => name !== "action" && !required.includes(name),
+    );
+    const optionalFields = optional.length > 0 ? ` [${optional.join(", ")}]` : "";
+    const fields = [required.join(", "), optionalFields.trim()].filter(Boolean).join(" ");
+    return `${actionName}: ${fields}`;
+  });
+
+  return ["Choose one action. Required fields for each:", ...lines].join("\n");
+}
+
+function discriminatorField(variants: readonly JsonSchema[]): string | undefined {
+  const firstProperties = variants[0]?.properties ?? {};
+  return Object.keys(firstProperties).find((propertyName) => {
+    const values = variants.map(
+      (variant) => jsonSchemaObject(variant.properties?.[propertyName]).const,
+    );
+    return values.every((value) => value !== undefined) && new Set(values).size === variants.length;
+  });
+}
+
+function simplifyJsonSchema<T extends JsonSchemaValue>(schema: T): T;
+function simplifyJsonSchema(schema: JsonSchemaValue): JsonSchemaValue {
+  if (typeof schema === "boolean") {
+    return schema;
+  }
+
+  const variants = unionVariants(schema);
+  if (variants.length > 0) {
+    const discriminator = discriminatorField(variants);
+    if (discriminator === undefined) {
+      throw new Error("Investigation JSON Schema unions need a literal discriminator");
+    }
+
+    const properties: Record<string, JsonSchemaValue> = {};
+    for (const variant of variants) {
+      Object.assign(properties, variant.properties ?? {});
+    }
+    const values = variants
+      .map((variant) => jsonSchemaObject(variant.properties?.[discriminator]).const)
+      .filter((value): value is JsonSchemaLiteral => value !== undefined);
+    const discriminatorSchema: JsonSchema = { ...jsonSchemaObject(properties[discriminator]) };
+    delete discriminatorSchema.const;
+    discriminatorSchema.enum = values;
+    discriminatorSchema.description = variants
+      .map((variant, index) => {
+        const name = String(values[index]);
+        const title = name.charAt(0).toUpperCase() + name.slice(1);
+        return `For ${title}, provide ${requiredFields(variant, discriminator).join(", ")}.`;
+      })
+      .join(" ");
+    properties[discriminator] = discriminatorSchema;
+
+    const required =
+      variants[0]?.required?.filter((name) =>
+        variants.every((variant) => variant.required?.includes(name) ?? false),
+      ) ?? [];
+    for (const [propertyName, value] of Object.entries(properties)) {
+      properties[propertyName] = simplifyJsonSchema(value);
+    }
+
+    const simplified: JsonSchema = {
+      ...schema,
+      type: "object",
+      properties,
+      required,
+      additionalProperties: false,
+    };
+    delete simplified.oneOf;
+    delete simplified.pattern;
+    return simplified;
+  }
+
+  const simplified: JsonSchema = { ...schema };
+  delete simplified.oneOf;
+  delete simplified.pattern;
+  if (schema.properties !== undefined) {
+    simplified.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([propertyName, value]) => [
+        propertyName,
+        simplifyJsonSchema(value),
+      ]),
+    );
+  }
+  if (schema.items !== undefined) {
+    simplified.items = Array.isArray(schema.items)
+      ? schema.items.map(simplifyJsonSchema)
+      : simplifyJsonSchema(schema.items);
+  }
+  if (schema.additionalProperties !== undefined) {
+    simplified.additionalProperties = simplifyJsonSchema(schema.additionalProperties);
+  }
+  if (schema.anyOf !== undefined) {
+    simplified.anyOf = schema.anyOf.map(simplifyJsonSchema);
+  }
+  if (schema.allOf !== undefined) {
+    simplified.allOf = schema.allOf.map(simplifyJsonSchema);
+  }
+  return simplified;
+}
+
+function fieldDescription(schema: JsonSchemaValue, propertyName: string): string | undefined {
+  if (typeof schema === "boolean") {
+    return undefined;
+  }
+
+  const description = jsonSchemaObject(schema.properties?.[propertyName]).description;
+  if (description !== undefined) {
+    return description;
+  }
+
+  const children: JsonSchemaValue[] = [
+    ...Object.values(schema.properties ?? {}),
+    ...(schema.oneOf ?? []),
+    ...(schema.anyOf ?? []),
+    ...(schema.allOf ?? []),
+  ];
+  if (schema.items !== undefined) {
+    children.push(...(Array.isArray(schema.items) ? schema.items : [schema.items]));
+  }
+  for (const child of children) {
+    const nestedDescription = fieldDescription(child, propertyName);
+    if (nestedDescription !== undefined) {
+      return nestedDescription;
+    }
+  }
+  return undefined;
+}
+
+function validationIssueMessage(
+  actionJson: JsonSchema,
+  action: string | undefined,
+  actionNames: readonly string[],
+  issue: z.ZodError["issues"][number],
+): string {
+  if (action === undefined || !actionNames.includes(action)) {
+    return issue.message;
+  }
+
+  if (issue.code === "unrecognized_keys") {
+    const sources = issue.keys.map(
+      (propertyName) =>
+        fieldDescription(actionJson, propertyName) ??
+        `Remove ${propertyName}; ${action} accepts only its listed fields.`,
+    );
+    return `${action} does not take ${issue.keys.join(", ")}. ${sources.join(" ")}`;
+  }
+
+  const propertyName = issue.path.at(-1);
+  if (typeof propertyName !== "string") {
+    return issue.message;
+  }
+
+  const description = fieldDescription(actionJson, propertyName);
+  const source =
+    description ?? `Use ${propertyName} only as listed for ${action} in the action description.`;
+  return issue.code === "invalid_type" && issue.input === undefined
+    ? `${action} needs ${propertyName}. ${source}`
+    : `${action} needs a valid ${propertyName}: ${issue.message}. ${source}`;
+}
+
 function createFlatActionInputSchema<Schema extends z.ZodType>(
   schema: Schema,
   actionNames: readonly string[],
 ): { "~standard": z.ZodStandardSchemaWithJSON<Schema> } {
   const actionJson = z.toJSONSchema(schema, { io: "input" });
+  const actionDescription = describeActionContract(actionJson, actionNames);
+  const actionInputSchema = z.object({ action: z.string() }).passthrough();
   return {
     "~standard": {
       ...schema["~standard"],
+      validate: (input) => {
+        const actionInput = actionInputSchema.safeParse(input);
+        const parsed = schema.safeParse(input);
+        return parsed.success
+          ? { value: parsed.data }
+          : {
+              issues: parsed.error.issues.map((issue) => ({
+                ...issue,
+                message: validationIssueMessage(
+                  actionJson,
+                  actionInput.success ? actionInput.data.action : undefined,
+                  actionNames,
+                  issue,
+                ),
+              })),
+            };
+      },
       jsonSchema: {
         ...schema["~standard"].jsonSchema,
-        input: () => ({
-          ...actionJson,
-          type: "object",
-          properties: {
-            ...Object.fromEntries(
-              (actionJson.oneOf ?? []).flatMap((variant) =>
-                Object.entries(variant.properties ?? {}),
-              ),
-            ),
-            action: { type: "string", enum: [...actionNames] },
-          },
-          required: ["action"],
-          additionalProperties: false,
-        }),
+        input: () => {
+          const rootSchema: JsonSchema = { ...actionJson };
+          delete rootSchema.oneOf;
+          delete rootSchema.properties;
+          delete rootSchema.required;
+          const properties: Record<string, JsonSchemaValue> = {};
+          for (const variant of unionVariants(actionJson)) {
+            Object.assign(properties, variant.properties ?? {});
+          }
+          for (const [propertyName, value] of Object.entries(properties)) {
+            properties[propertyName] = simplifyJsonSchema(value);
+          }
+          properties["action"] = {
+            type: "string",
+            enum: [...actionNames],
+            description: actionDescription,
+          };
+          const inputSchema: JsonSchema = {
+            ...rootSchema,
+            type: "object",
+            properties,
+            required: ["action"],
+            additionalProperties: false,
+          };
+          return simplifyJsonSchema(inputSchema);
+        },
       },
     },
   };
@@ -196,9 +409,9 @@ const httpInputSchema = createFlatActionInputSchema(
   httpActions.options.map(({ shape }) => shape.action.value),
 );
 
-const commonActionInstructions = `Choose the action you need now. There is no fixed sequence. Open with a short title and only the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Use list, inspect, or history only to recover needed context.
+const commonActionInstructions = `Choose actions in the order you need. Open with a short title and the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Recover needed context with list, inspect, or history.
 
-With observe, record a Probe the host ran and its reported outcome. For a Check, include the claim tested and the evidence source. The tool stores caller-reported evidence without verifying it. A Nudge asks you to review a repeated Probe. To conclude, cite the Observations that support the finding and list unresolved questions. Use delete to remove an Investigation and its Branches, Thoughts, and Conclusions. A repeated delete returns unknown_investigation.`;
+Treat stored evidence as caller-reported and unverified. Review a repeated Probe when you receive a Nudge. To conclude, cite supporting Observations and list unresolved questions. Use delete to remove an Investigation, its Branches, Thoughts, and Conclusions.`;
 
 type InvestigationScopeId = z.infer<typeof investigationScopeIdSchema>;
 export interface InvestigationScopeRegistryOptions {
@@ -613,7 +826,7 @@ export function registerInvestigation(server: McpServer): void {
   server.registerTool(
     INVESTIGATION_TOOL_NAME,
     {
-      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. History lasts for this stdio process. For short tasks, answer directly or use work_through.
+      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep History for this stdio process. For short tasks, answer directly or use work_through.
 
 ${commonActionInstructions}`,
       inputSchema,
@@ -630,9 +843,9 @@ export function registerHttpInvestigation(
   server.registerTool(
     INVESTIGATION_TOOL_NAME,
     {
-      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. HTTP Investigations stay in memory for this server, within an isolated scope. For short tasks, answer directly or use work_through.
+      description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep HTTP Investigations in an isolated server scope. For short tasks, answer directly or use work_through.
 
-On the first open, omit scopeId. Save the returned scopeId and pass it to every later action, including list, delete, and additional open. The scopeId is a bearer capability. Keep it private. Unknown or expired scopes return unknown_scope. Scopes expire after 30 minutes without activity or when the HTTP server shuts down.
+Start a new scope with open without scopeId. Save the returned scopeId and pass it to every later action, including additional open, list, and delete. Keep scopeId private and pass it only with requests in that scope. Reopen if inactivity or server shutdown expires the scope.
 
 ${commonActionInstructions}`,
       inputSchema: httpInputSchema,

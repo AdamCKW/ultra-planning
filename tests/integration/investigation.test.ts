@@ -27,6 +27,17 @@ const modelSchemaShape = z.looseObject({
   properties: propertiesSchema,
 });
 const modelToolInputSchema = z.looseObject({ jsonSchema: modelSchemaShape });
+const investigationPropertySchema = z.looseObject({
+  description: optionalDescription,
+  enum: z.array(z.string()).optional(),
+  format: optionalDescription,
+  items: z.looseObject({ format: optionalDescription }).optional(),
+  properties: z.record(z.string(), z.looseObject({ description: optionalDescription })).optional(),
+});
+const investigationInputSchema = z.looseObject({
+  type: z.literal("object"),
+  properties: z.record(z.string(), investigationPropertySchema),
+});
 
 const binary = process.env["ULTRA_PLANNING_TEST_BIN"];
 const command = binary === undefined ? serverCommand : { command: binary, args: [] };
@@ -50,10 +61,10 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
     if (modelTool === undefined) {
       throw new Error("Investigation tool was not listed");
     }
+    expect(modelTool.description).toContain("Choose actions in the order you need.");
     expect(modelTool.description).toContain(
-      "Choose the action you need now. There is no fixed sequence.",
+      "Treat stored evidence as caller-reported and unverified.",
     );
-    expect(modelTool.description).toContain("caller-reported evidence without verifying it");
     expect(modelTool.description).toContain("retain Branches and host Observations");
     expect(modelTool.description).not.toMatch(/\b(note|reasoning|thinking|trace)\b/i);
     const modelSchema = modelToolInputSchema.parse(modelTool.inputSchema).jsonSchema;
@@ -66,8 +77,12 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
     const open = { action: "open", title: "Migration", content: "Compare approaches" };
     expect(await validate(open)).toEqual({ value: open });
     expect(await validate({ action: "list" })).toEqual({ value: { action: "list" } });
-    expect(await validate({ action: "list", title: open.title })).toHaveProperty("issues");
-    expect(await validate({ action: "open", title: open.title })).toHaveProperty("issues");
+    expect(await validate({ action: "list", title: open.title })).toEqual({
+      value: { action: "list", title: open.title },
+    });
+    expect(await validate({ action: "open", title: open.title })).toEqual({
+      value: { action: "open", title: open.title },
+    });
     expect(await client.callTool({ name: "investigation", arguments: open })).toMatchObject({
       structuredContent: {
         investigation: { title: open.title },
@@ -80,6 +95,104 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
         arguments: { action: "list", title: open.title },
       }),
     ).toMatchObject({ isError: true });
+  } finally {
+    await client.close();
+  }
+});
+
+it("lists a flat action contract with UUID IDs and no oneOf", async () => {
+  const client = await connect();
+  try {
+    const investigationTool = (await client.listTools()).tools.find(
+      ({ name }) => name === "investigation",
+    );
+    if (investigationTool === undefined) {
+      throw new Error("Investigation tool was not listed");
+    }
+    const schema = investigationInputSchema.parse(investigationTool.inputSchema);
+    expect(schema.type).toBe("object");
+    const serializedSchema = JSON.stringify(investigationTool.inputSchema);
+    expect(serializedSchema).not.toContain('"oneOf"');
+    expect(serializedSchema).not.toContain('"pattern"');
+    expect(schema.properties["action"]?.enum).toEqual([
+      "open",
+      "list",
+      "inspect",
+      "history",
+      "fork",
+      "extend",
+      "revise",
+      "observe",
+      "conclude",
+      "delete",
+    ]);
+    for (const field of [
+      "investigationId",
+      "branchId",
+      "fromThoughtId",
+      "expectedThoughtId",
+      "revisesThoughtId",
+    ]) {
+      expect(schema.properties[field]?.format).toBe("uuid");
+    }
+    expect(schema.properties["observationIds"]?.items?.format).toBe("uuid");
+    expect(schema.properties["observation"]?.description).toBe(
+      "Record the host-reported Probe or Check outcome.",
+    );
+    expect(schema.properties["observation"]?.properties?.["kind"]?.description).toBe(
+      "For Probe, provide probe, outcome. For Check, provide probe, outcome, claim, source.",
+    );
+    expect(schema.properties["action"]?.description).toBe(
+      [
+        "Choose one action. Required fields for each:",
+        "open: title, content",
+        "list: [offset, limit]",
+        "inspect: investigationId [offset, limit]",
+        "history: investigationId, branchId [offset, limit]",
+        "fork: investigationId, branchId, fromThoughtId, title",
+        "extend: investigationId, branchId, expectedThoughtId, content",
+        "revise: investigationId, branchId, expectedThoughtId, content, revisesThoughtId",
+        "observe: investigationId, branchId, expectedThoughtId, observation",
+        "conclude: investigationId, finding, observationIds, openQuestions",
+        "delete: investigationId",
+      ].join("\n"),
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+it("returns actionable errors for missing and extra fields over stdio", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    const missingField = await call({
+      action: "extend",
+      investigationId: randomUUID(),
+      branchId: randomUUID(),
+      content: "Continue the Thought",
+    });
+    expect(missingField.isError).toBe(true);
+    const missingFieldText = missingField.content
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n");
+    expect(missingFieldText).toContain("extend needs expectedThoughtId");
+    expect(missingFieldText).toContain(
+      "currentThoughtId from the Branch in inspect or from your last write result",
+    );
+
+    const extraField = await call({
+      action: "open",
+      title: "Temporary",
+      content: "Check the stdio validation boundary",
+      branchId: randomUUID(),
+    });
+    expect(extraField.isError).toBe(true);
+    const extraFieldText = extraField.content
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("\n");
+    expect(extraFieldText).toContain("open does not take branchId");
+    expect(extraFieldText).toContain("Branch ID from open, inspect, or fork");
   } finally {
     await client.close();
   }
