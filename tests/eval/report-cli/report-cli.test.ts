@@ -82,7 +82,23 @@ describe("frozen analysis report CLI", () => {
     const rows = manifestRows(frozen, [scoredCandidate, easyCandidate], () => true);
     const [firstScored, ...otherScored] = rows.scoredRows;
     if (firstScored === undefined) throw new Error("Fixture must produce scored rows.");
-    const scoredRows = [{ ...firstScored, answer: "5", correct: true }, ...otherScored];
+    const scoredRows = [
+      {
+        ...firstScored,
+        answer: "5",
+        correct: true,
+        toolDefinitionTokens: 12,
+        toolDefinitionsSha256: "f".repeat(64),
+        isErrorCount: 2,
+        steps: firstScored.steps.map((step) => ({
+          ...step,
+          toolDefinitionTokens: 12,
+          toolDefinitionsSha256: "e".repeat(64),
+          isErrorCount: 2,
+        })),
+      },
+      ...otherScored,
+    ];
     const { easyRows } = rows;
 
     await Promise.all([
@@ -158,6 +174,10 @@ describe("frozen analysis report CLI", () => {
       "passed",
       "passed",
     ]);
-    expect(gradedRows.split("\n", 1)[0]).toContain('"correct":false');
+    const firstGradedRow = gradedRows.split("\n", 1)[0];
+    expect(firstGradedRow).toContain('"correct":false');
+    expect(firstGradedRow).toContain('"toolDefinitionTokens":12');
+    expect(firstGradedRow).toContain(`"toolDefinitionsSha256":"${"f".repeat(64)}"`);
+    expect(firstGradedRow).toContain('"isErrorCount":2');
   });
 });
