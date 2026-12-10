@@ -35,7 +35,10 @@ For hosts that use `mcpServers`, add the following entry and replace the example
         "--package",
         "/absolute/path/ultra-planning-0.2.0-rc.0.tgz",
         "ultra-planning"
-      ]
+      ],
+      "env": {
+        "ULTRATHINKING_TOOLS": "work_through,investigation"
+      }
     }
   }
 }
@@ -43,7 +46,7 @@ For hosts that use `mcpServers`, add the following entry and replace the example
 
 If you run the host from this checkout, you can also set the command to `node` and use the absolute path to `dist/index.js` as its only argument.
 
-Reconnect the host. Its tool list should include `work_through` and `investigation`.
+By default, the server offers only `work_through`. Set `ULTRATHINKING_TOOLS` to `work_through,investigation` to include `investigation`. Reconnect the host to refresh its tool list.
 
 ### Connect over Streamable HTTP
 
@@ -53,7 +56,9 @@ From the repository root, start the built server and leave it running.
 node dist/index.js --transport http
 ```
 
-Select Streamable HTTP in your MCP host and enter `http://127.0.0.1:3000/mcp` as the server URL. The host should list the same two tools.
+Select Streamable HTTP in your MCP host and enter `http://127.0.0.1:3000/mcp` as the server URL. By default, the host lists only `work_through`.
+
+To offer both tools over HTTP, set `ULTRATHINKING_TOOLS=work_through,investigation` in the server process environment before starting it.
 
 On the first HTTP `investigation` call, use `action: "open"` and omit `scopeId`. Save the returned `scopeId` and pass it to every later investigation call in that scope, including `list`, `delete`, and additional `open` calls. Keep the handle private. Anyone who has it can access the scope. Stdio uses the server process as its scope.
 

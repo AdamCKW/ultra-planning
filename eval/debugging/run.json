@@ -28,7 +28,10 @@
   "ultrathinkingServer": {
     "command": "node",
     "cwd": "../..",
-    "args": ["dist/index.js"]
+    "args": ["dist/index.js"],
+    "env": {
+      "ULTRATHINKING_TOOLS": "work_through,investigation"
+    }
   },
   "ledgerPath": "../fixtures/out/debugging-ledger.json",
   "resultsPath": "../fixtures/out/debugging-results.jsonl"

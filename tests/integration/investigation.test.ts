@@ -29,7 +29,10 @@ const modelSchemaShape = z.looseObject({
 const modelToolInputSchema = z.looseObject({ jsonSchema: modelSchemaShape });
 
 const binary = process.env["ULTRA_PLANNING_TEST_BIN"];
-const command = binary === undefined ? serverCommand : { command: binary, args: [] };
+const command = {
+  ...(binary === undefined ? serverCommand : { command: binary, args: [] }),
+  env: { ULTRATHINKING_TOOLS: "work_through,investigation" },
+};
 
 async function connect(): Promise<Client> {
   const client = new Client({ name: "investigation-test", version: "1.0.0" });

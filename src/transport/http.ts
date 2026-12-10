@@ -120,11 +120,14 @@ function rejectRequest(response: ServerResponse): void {
 export async function startHttpServer(
   options: HttpServerOptions,
   createMcpServerFactory: () => McpServer,
+  includeInvestigation = false,
 ): Promise<RunningHttpServer> {
-  const scopes = createHttpInvestigationScopes();
+  const scopes = includeInvestigation ? createHttpInvestigationScopes() : undefined;
   const handler = createMcpHandler(() => {
     const server = createMcpServerFactory();
-    registerHttpInvestigation(server, scopes);
+    if (scopes !== undefined) {
+      registerHttpInvestigation(server, scopes);
+    }
     return server;
   });
   const closeHandlerAndScopes = async (closeServer?: () => Promise<void>): Promise<void> => {
@@ -134,7 +137,7 @@ export async function startHttpServer(
       }
       await handler.close();
     } finally {
-      scopes.close();
+      scopes?.close();
     }
   };
   const nodeHandler = toNodeHandler(handler);

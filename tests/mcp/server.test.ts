@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { readServerOptions } from "../../src/mcp/server.js";
 import { callChain, callWorkThrough, connectInMemory } from "../support/work-through-client.js";
 
 const STABLE = "stayed the same";
@@ -18,6 +19,29 @@ const toolPropertySchema = z.looseObject({
 const toolInputSchema = z.looseObject({
   required: z.array(z.string()),
   properties: z.unknown(),
+});
+
+describe("server launch tool selection", () => {
+  it("defaults to work_through only", () => {
+    expect(readServerOptions({}).tools).toEqual(["work_through"]);
+  });
+
+  it("adds investigation when selected at launch", () => {
+    expect(readServerOptions({ ULTRATHINKING_TOOLS: "work_through,investigation" }).tools).toEqual([
+      "work_through",
+      "investigation",
+    ]);
+  });
+
+  it("rejects an empty tool list", () => {
+    expect(() => readServerOptions({ ULTRATHINKING_TOOLS: "" })).toThrow(/empty/i);
+  });
+
+  it("names an unknown tool in the launch error", () => {
+    expect(() => readServerOptions({ ULTRATHINKING_TOOLS: "work_through,misspelled" })).toThrow(
+      /misspelled/,
+    );
+  });
 });
 
 describe("work_through tool contract", () => {
