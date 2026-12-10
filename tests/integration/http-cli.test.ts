@@ -85,51 +85,65 @@ type RunningServer = {
   output: { stderr: string; stdout: string };
 };
 
+async function startServer(extraEnvironment: Record<string, string> = {}): Promise<RunningServer> {
+  const port = await findAvailablePort();
+  const child = spawn(serverCommand.command, [...serverCommand.args, "--transport", "http"], {
+    env: {
+      ...process.env,
+      ULTRATHINKING_HTTP_HOST: "127.0.0.1",
+      ULTRATHINKING_HTTP_PORT: String(port),
+      ULTRATHINKING_HTTP_ROUTE: "/custom/mcp",
+      ULTRATHINKING_SOFT_CAP_THRESHOLD: "1",
+      ...extraEnvironment,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const output = { stderr: "", stdout: "" };
+  const runningServer = {
+    child,
+    endpoint: new URL(`http://127.0.0.1:${String(port)}/custom/mcp`),
+    output,
+  };
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    output.stderr += chunk;
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    output.stdout += chunk;
+  });
+  await waitForStartup(child, () => output.stderr);
+  return runningServer;
+}
+
+async function stopServer(child: ChildProcess | undefined): Promise<void> {
+  if (
+    child === undefined ||
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  ) {
+    return;
+  }
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+}
+
 describe("CLI over Streamable HTTP", () => {
   let server: RunningServer | undefined;
+  let investigationServer: RunningServer | undefined;
 
   beforeAll(async () => {
-    const port = await findAvailablePort();
-    const child = spawn(serverCommand.command, [...serverCommand.args, "--transport", "http"], {
-      env: {
-        ...process.env,
-        ULTRATHINKING_HTTP_HOST: "127.0.0.1",
-        ULTRATHINKING_HTTP_PORT: String(port),
-        ULTRATHINKING_HTTP_ROUTE: "/custom/mcp",
-        ULTRATHINKING_SOFT_CAP_THRESHOLD: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const output = { stderr: "", stdout: "" };
-    server = {
-      child,
-      endpoint: new URL(`http://127.0.0.1:${String(port)}/custom/mcp`),
-      output,
-    };
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      output.stderr += chunk;
-    });
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      output.stdout += chunk;
-    });
-    await waitForStartup(child, () => output.stderr);
+    [server, investigationServer] = await Promise.all([
+      startServer(),
+      startServer({ ULTRATHINKING_TOOLS: "work_through,investigation" }),
+    ]);
   });
 
   afterAll(async () => {
-    const child = server?.child;
-    if (
-      child === undefined ||
-      child.pid === undefined ||
-      child.exitCode !== null ||
-      child.signalCode !== null
-    ) {
-      return;
-    }
-    const exited = once(child, "exit");
-    child.kill("SIGTERM");
-    await exited;
+    await stopServer(server?.child);
+    await stopServer(investigationServer?.child);
   });
 
   it("serves the configured HTTP endpoint and keeps diagnostics on stderr", async () => {
@@ -143,10 +157,7 @@ describe("CLI over Streamable HTTP", () => {
 
     await client.connect(new StreamableHTTPClientTransport(runningServer.endpoint));
 
-    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
-      "work_through",
-      "investigation",
-    ]);
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["work_through"]);
     const reply = await callWorkThrough(client, {
       kind: "step",
       content: "explicit HTTP selection",
@@ -158,8 +169,8 @@ describe("CLI over Streamable HTTP", () => {
   });
 
   it("retains isolated Investigation scopes across HTTP requests and reclaims delete capacity", async () => {
-    const runningServer = server;
-    if (runningServer === undefined) throw new Error("HTTP CLI did not start");
+    const runningServer = investigationServer;
+    if (runningServer === undefined) throw new Error("HTTP Investigation server did not start");
 
     const client = new Client({ name: "http-investigation-test-client", version: "1.0.0" });
     onTestFinished(async () => {

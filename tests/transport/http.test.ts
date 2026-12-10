@@ -54,10 +54,11 @@ async function rawPostStatus(endpoint: URL, head: string): Promise<number> {
 }
 
 describe("Streamable HTTP server", () => {
-  async function start(route = "/mcp"): Promise<RunningHttpServer> {
+  async function start(route = "/mcp", includeInvestigation = false): Promise<RunningHttpServer> {
     const running = await startHttpServer(
       { host: "127.0.0.1", port: 0, route, allowedOriginHostnames: ["trusted.example"] },
       createServer,
+      includeInvestigation,
     );
     onTestFinished(async () => {
       await running.close();
@@ -159,18 +160,30 @@ describe("Streamable HTTP server", () => {
     }
   });
 
-  it("serves both tools to an MCP client over HTTP without an Origin header", async () => {
+  it("serves only work_through by default over HTTP", async () => {
     const server = await start("/custom/mcp");
 
     const client = new Client({ name: "http-test-client", version: "1.0.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(server.endpoint));
+      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["work_through"]);
+
+      await callWorkThrough(client, { kind: "step", content: "first thought" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("serves both tools over HTTP when Investigation is selected", async () => {
+    const server = await start("/custom/mcp", true);
+
+    const client = new Client({ name: "http-investigation-test-client", version: "1.0.0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(server.endpoint));
       expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
         "work_through",
         "investigation",
       ]);
-
-      await callWorkThrough(client, { kind: "step", content: "first thought" });
     } finally {
       await client.close();
     }
@@ -189,7 +202,7 @@ describe("Streamable HTTP server", () => {
   });
 
   it("matches a valid Origin by hostname, regardless of scheme and port", async () => {
-    const server = await start();
+    const server = await start("/mcp", true);
 
     const client = new Client({ name: "origin-test-client", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(server.endpoint, {

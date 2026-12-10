@@ -1,6 +1,6 @@
 # Investigations
 
-The stdio CLI and Streamable HTTP server expose `investigation` for long debugging sessions. Stdio keeps Investigations in memory for the lifetime of its process. Each HTTP server keeps them in isolated scopes. Restarting either server clears its Investigations.
+The stdio CLI and Streamable HTTP server can expose `investigation` for long debugging sessions. The default tool list contains only `work_through`. To add Investigation at launch, set `ULTRATHINKING_TOOLS=work_through,investigation`. The server reads this setting once, so its tool list stays fixed for the process. Stdio keeps Investigations in memory for the lifetime of its process. Each HTTP server keeps them in isolated scopes. Restarting either server clears its Investigations.
 
 | Action     | Arguments besides `action`                                        | Result                                               |
 | ---------- | ----------------------------------------------------------------- | ---------------------------------------------------- |
