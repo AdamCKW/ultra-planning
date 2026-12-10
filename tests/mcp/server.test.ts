@@ -1,7 +1,14 @@
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { readServerOptions } from "../../src/mcp/server.js";
+import {
+  createHttpInvestigationScopes,
+  registerHttpInvestigation,
+  registerInvestigation,
+} from "../../src/mcp/investigation.js";
+import { createServer, readServerOptions } from "../../src/mcp/server.js";
 import { callChain, callWorkThrough, connectInMemory } from "../support/work-through-client.js";
 
 const STABLE = "stayed the same";
@@ -20,6 +27,28 @@ const toolInputSchema = z.looseObject({
   required: z.array(z.string()),
   properties: z.unknown(),
 });
+
+type ToolDescriptions = {
+  instructions: string | undefined;
+  tools: { name: string; description: string | undefined }[];
+};
+
+async function listToolDescriptions(
+  server: ReturnType<typeof createServer>,
+): Promise<ToolDescriptions> {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "description-test-client", version: "1.0.0" });
+  try {
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const { tools } = await client.listTools();
+    return {
+      instructions: client.getInstructions(),
+      tools: tools.map(({ name, description }) => ({ name, description })),
+    };
+  } finally {
+    await Promise.all([client.close(), server.close()]);
+  }
+}
 
 describe("server launch tool selection", () => {
   it("defaults to work_through only", () => {
@@ -45,6 +74,98 @@ describe("server launch tool selection", () => {
 });
 
 describe("work_through tool contract", () => {
+  it("advertises search-first descriptions and short server guidance", async () => {
+    const options = { tools: ["work_through", "investigation"] as const };
+    const defaultDescriptions = await listToolDescriptions(createServer());
+    const stdioServer = createServer(options);
+    registerInvestigation(stdioServer);
+    const stdioDescriptions = await listToolDescriptions(stdioServer);
+
+    const httpServer = createServer(options);
+    const scopes = createHttpInvestigationScopes();
+    registerHttpInvestigation(httpServer, scopes);
+    try {
+      const httpDescriptions = await listToolDescriptions(httpServer);
+      const publishedDescriptions = {
+        default: defaultDescriptions,
+        stdio: stdioDescriptions,
+        http: httpDescriptions,
+      };
+      expect(defaultDescriptions.instructions).not.toContain("investigation");
+      expect(publishedDescriptions).toMatchInlineSnapshot(`
+        {
+          "default": {
+            "instructions": "Use work_through for difficult planning tasks with dependent steps. Answer simple questions, direct lookups, and one-step tasks directly.",
+            "tools": [
+              {
+                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
+
+        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
+
+        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
+                "name": "work_through",
+              },
+            ],
+          },
+          "http": {
+            "instructions": "Use work_through for difficult planning tasks with dependent steps. Use investigation for sustained debugging or comparing approaches that need retained Branches and host Observations. Answer simple questions, direct lookups, and one-step tasks directly.",
+            "tools": [
+              {
+                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
+
+        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
+
+        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
+                "name": "work_through",
+              },
+              {
+                "description": "Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep HTTP Investigations in an isolated server scope. For short tasks, answer directly or use work_through.
+
+        Open without a scope to start one. Pass the returned scope to each later action in that scope. Keep it private. Reopen if it expires.
+
+        Choose actions in the order you need. Open with a short title and the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Recover needed context with list, inspect, or history.
+
+        Treat stored evidence as caller-reported and unverified. Review a repeated Probe when you receive a Nudge. To conclude, cite supporting Observations and list unresolved questions. Use delete to remove an Investigation, its Branches, Thoughts, and Conclusions.",
+                "name": "investigation",
+              },
+            ],
+          },
+          "stdio": {
+            "instructions": "Use work_through for difficult planning tasks with dependent steps. Use investigation for sustained debugging or comparing approaches that need retained Branches and host Observations. Answer simple questions, direct lookups, and one-step tasks directly.",
+            "tools": [
+              {
+                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
+
+        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
+
+        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
+                "name": "work_through",
+              },
+              {
+                "description": "Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep History for this stdio process. For short tasks, answer directly or use work_through.
+
+        Choose actions in the order you need. Open with a short title and the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Recover needed context with list, inspect, or history.
+
+        Treat stored evidence as caller-reported and unverified. Review a repeated Probe when you receive a Nudge. To conclude, cite supporting Observations and list unresolved questions. Use delete to remove an Investigation, its Branches, Thoughts, and Conclusions.",
+                "name": "investigation",
+              },
+            ],
+          },
+        }
+      `);
+      expect(stdioDescriptions.instructions?.length).toBeLessThanOrEqual(512);
+      expect(httpDescriptions.instructions?.length).toBeLessThanOrEqual(512);
+      expect(defaultDescriptions.instructions?.length).toBeLessThanOrEqual(512);
+      expect(
+        [...stdioDescriptions.tools, ...httpDescriptions.tools]
+          .map(({ description }) => description ?? "")
+          .join("\n"),
+      ).not.toMatch(/\d|\bscopeId\b|\bversion\b|\bdate\b/i);
+    } finally {
+      scopes.close();
+    }
+  });
+
   it("advertises only work_through with its schema and read-only annotations", async () => {
     const connected = await connectInMemory();
     const { tools } = await connected.listTools();

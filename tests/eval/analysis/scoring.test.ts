@@ -250,13 +250,15 @@ describe("frozen paired evaluation scoring", () => {
       expectedRepeats: 1,
       phase: "scored",
       maximumToolCallRate: 0.2,
-      maximumMedianTokenRatio: 1.5,
+      tokenCriterion: { kind: "median-token-ratio", maximum: 1.5 },
     });
 
     expect(result).toMatchObject({
       toolCallRate: 0.2,
       medianTokenRatio: 1,
+      tokenCriterion: { kind: "median-token-ratio", value: 1, maximum: 1.5 },
       accuracyDrop: 0,
+      maximumMedianTokenRatio: 1.5,
       status: "passed",
     });
   });
@@ -307,7 +309,7 @@ describe("frozen paired evaluation scoring", () => {
       expectedRepeats: 1,
       phase: "scored",
       maximumToolCallRate: 0.2,
-      maximumMedianTokenRatio: 1.5,
+      tokenCriterion: { kind: "median-token-ratio", maximum: 1.5 },
     });
 
     expect(result).toMatchObject({

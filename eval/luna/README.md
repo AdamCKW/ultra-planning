@@ -7,7 +7,7 @@ This eval measures what happens when GPT-6 Luna can choose to use Ultra Planning
 | Logic       |    40 | BBEH Mini subset                                             |                     2 |
 | Planning    |    40 | NATURAL PLAN Meeting Planning subset                         |                     2 |
 | Constraints |    40 | Seeded purchasing, routing, scheduling, and loading problems |                     2 |
-| Debugging   |    40 | Original cases with deterministic observations               |                     2 |
+| Debugging   |    40 | Task-owned JavaScript Probes executed by the host sandbox    |                     2 |
 | Easy        |    40 | GSM8K test subset                                            |                     1 |
 
 The last request runs with tools disabled if the model reaches it. The paired corpus has 200 tasks and 720 trials. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../docs/research/luna-benchmark-inventory.md) for the source selection rationale.
@@ -21,6 +21,8 @@ node --import tsx eval/luna/prepare.ts
 ```
 
 Preparation downloads pinned public sources into `tmp/luna-planning-v2/cache`. It checks the answer keys with the production graders and writes the task files, run configurations, and `corpus.json`. The manifest records source revisions, attribution, and SHA-256 hashes for the task files, configs, and grader. Preparation makes no model requests.
+
+The hard run config pins the Node image used by the debugging Probes. Every Condition receives the same host `run_probe` tool, which accepts a Probe ID and runs only that task-owned Probe in the sandbox. Probe code stays out of the model prompt. A prompted Investigation run can reuse the debugging task file and sandbox config with a separate system prompt.
 
 ## Check tool use and run the paired comparison
 
@@ -47,8 +49,12 @@ The runner stores local results and token usage alongside each config. On a Chat
 
 The report checks which prompts, task hashes, and model settings were used and regrades the saved answers. `comparison.json` records paired accuracy and approximate task-level 95% intervals for the hard cohort. The category breakdown is exploratory. When all task-level differences are identical, the report omits the interval and leaves the comparison inconclusive. If Luna makes zero MCP calls, the primary comparison measures the effect of tool availability. The prompted-use diagnostic provides separate evidence of what happens when Luna is asked to call the tool.
 
-The easy cohort reports accuracy, the fraction of `ultrathinking` trials with tool calls, and the median paired token ratio. The existing pass thresholds remain at most 20% tool use, a median token ratio at most 1.5, and no accuracy drop; the absolute overhead budget will be recorded separately before the next easy run. Missing, failed, duplicate, or ungraded outcomes make the affected claim inconclusive. A trial contributes token usage only when every request reports a total, or both input and output token counts.
+The easy report includes accuracy, tool-call rate, and median paired no-call input-token overhead. The pass criteria are at most 20% tool use, no accuracy drop, and a median overhead no greater than 400 input tokens per no-call trial. The [2026-12-10 protocol change](protocol-change-2026-12-10.md) records this threshold.
 
-`comparison.json` reports Thought-count p50, p90 (nearest rank), and maximum, plus `isError` result counts by Condition. Its easy-token section gives three descriptive values: mean paired input-token overhead for trials with no MCP call, mean paired total-token overhead for trials with a call, and mean paired total-token overhead after subtracting provider-reported cached input tokens. Missing cache counts are treated as uncached. These are token equivalents, not dollar costs. Missing rows or incomplete usage make the easy-token section inconclusive.
+Each expected pair must provide input tokens for every request and enough usage to derive its total. Missing, failed, duplicate, ungraded, or incomplete-usage pairs make the easy result inconclusive. The `comparison.json` field `easy.tokenCriterion` records the metric and ceiling.
+
+Reports generated before 2026-12-10 remain historical under the previous median total-token ratio limit of 1.5. The new threshold does not regrade those results.
+
+`comparison.json` reports Thought-count p50, p90 (nearest rank), and maximum. It also reports `isError` result counts by Condition. Its easy-token section gives mean and median paired input-token overhead for no-call trials. It gives mean paired total-token overhead for trials with a call and after subtracting provider-reported cached input tokens. Missing cache counts are treated as uncached. These values are token equivalents, not dollar costs. Missing rows or incomplete usage make the easy-token section inconclusive.
 
 The 720 trials define an initial sample size. Luna's difficulty distribution, the rate of disagreement between its paired answers, and the size of any effect remain to be measured. All results describe this local selection and grading setup.
