@@ -10,7 +10,7 @@ This eval measures what happens when GPT-6 Luna can choose to use Ultra Planning
 | Debugging   |    40 | Original cases with deterministic observations               |                     2 |
 | Easy        |    40 | GSM8K test subset                                            |                     1 |
 
-The last request runs with tools disabled if the model reaches it. The paired corpus has 200 tasks and 720 trials. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../research/luna-benchmark-inventory.md) for the source selection rationale.
+The last request runs with tools disabled if the model reaches it. The paired corpus has 200 tasks and 720 trials. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../docs/research/luna-benchmark-inventory.md) for the source selection rationale.
 
 ## Prepare the corpus
 

@@ -14,4 +14,4 @@ This decision applies to `work_through`. [ADR 0002](./0002-in-memory-investigati
 - The model may drop the Digest, send back an old one, or copy it wrongly. When the Digest is missing or can't be decoded, the checks switch off quietly for that chain rather than raising false "you're repeating" alarms, because false alarms are the main Regression risk.
 - The Digest is unsigned. Tampering only harms the model's own Nudges, and signing would need a server secret.
 
-See [Cross-Thought checks research](../../research/cross-thought-checks.md) for the evidence behind these comparisons.
+See [Cross-Thought checks research](../research/cross-thought-checks.md) for the evidence behind these comparisons.

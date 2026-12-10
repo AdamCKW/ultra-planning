@@ -27,7 +27,7 @@ The [GPT-6 Luna run configuration](revision/run.luna.json) compares four Conditi
 | `ultrathinking-revision`    | Give the model one more request if its answer violates a declared integer constraint. Include the violation in the request. Keep the first answer if the replacement fails the check or cannot be checked. |
 | `ultrathinking-second-pass` | Give the model one more request to reconsider the first answer without check feedback.                                                                                                                     |
 
-Use `no-mcp` as the control for measuring the effect of offering Ultra Planning. Pair results by task, model slot, and repeat. Check the tool-call records separately for evidence that the model used the MCP server. See the [recorded Luna comparison](../research/luna-revision-eval.md).
+Use `no-mcp` as the control for measuring the effect of offering Ultra Planning. Pair results by task, model slot, and repeat. Check the tool-call records separately for evidence that the model used the MCP server. See the [recorded Luna comparison](../docs/research/luna-revision-eval.md).
 
 Derive each `revisionCheck` from the task prompt. An `integer-constraints` check accepts optional inclusive `minimum` and `maximum` bounds and an optional positive `multipleOf`. Passing a check can leave the answer incorrect. The grader uses the answer key after the revision decision.
 
@@ -40,7 +40,7 @@ pnpm build
 pnpm eval -- --config eval/revision/run.luna.json --chatgpt-plan
 ```
 
-The configuration requests GPT-6 Luna with reasoning effort set to `none` and Standard processing. The runner verifies that Luna appears in your connected account's model list before dispatching an eval request. It uses the plan's allowance and records token usage where available. The preview has no per-request output cap. The local `maxSteps` still limits model requests per task and Condition. A provider policy block records a failed trial and skips the remaining trials for that task; any other failed trial stops the run without saving the failed row, so `--resume` retries it. Read the [ChatGPT plan usage research](../research/chatgpt-subscription-evals.md) for eligibility, consent, and CI restrictions.
+The configuration requests GPT-6 Luna with reasoning effort set to `none` and Standard processing. The runner verifies that Luna appears in your connected account's model list before dispatching an eval request. It uses the plan's allowance and records token usage where available. The preview has no per-request output cap. The local `maxSteps` still limits model requests per task and Condition. A provider policy block records a failed trial and skips the remaining trials for that task; any other failed trial stops the run without saving the failed row, so `--resume` retries it. Read the [ChatGPT plan usage research](../docs/research/chatgpt-subscription-evals.md) for eligibility, consent, and CI restrictions.
 
 Ultra Planning reuses the authorized account across runs. It stores the session in the owner's local configuration directory and renews access as needed. It sends task prompts and any tool results for those tasks to OpenAI. Run results contain the prompts and answers and stay in the configured output directory. Manage plan usage or revoke access in [ChatGPT settings](https://chatgpt.com/settings/usage). See the [OpenAI privacy policy](https://openai.com/policies/privacy-policy/).
 

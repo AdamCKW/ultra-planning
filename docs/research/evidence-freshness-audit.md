@@ -1,6 +1,6 @@
 # Evidence freshness audit: do the research notes' conclusions hold on current models?
 
-An audit of the evidence behind `research/reasoning-scaffolds.md`, `research/cross-thought-checks.md` and `research/cheap-eval.md`, with a version check of `original-sequential-thinking.md`, `mcp-spec-and-hosts.md` and `structured-content-hosts.md`. For each claim that drives a design decision, it records which models the evidence was measured on, then re-checks the claim against 2025-H2 and 2026 primary sources.
+An audit of the evidence behind `docs/research/reasoning-scaffolds.md`, `docs/research/cross-thought-checks.md` and `docs/research/cheap-eval.md`, with a version check of `original-sequential-thinking.md`, `mcp-spec-and-hosts.md` and `structured-content-hosts.md`. For each claim that drives a design decision, it records which models the evidence was measured on, then re-checks the claim against 2025-H2 and 2026 primary sources.
 Vocabulary follows `GLOSSARY.md` (Reasoning model, Non-reasoning model, Instant model, Thought, Transcript, Stateless, Condition, Baseline, Regression).
 Researched 2026-11-03. Numbers are quoted from the linked primary source (paper tables, vendor docs, official leaderboards). Markers: *(derived)* is my arithmetic on sourced numbers, and *(inference)* is my reasoning, not a source's. "pp" means percentage points.
 
