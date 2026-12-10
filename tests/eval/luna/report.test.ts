@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildLunaUsageReport } from "../../../eval/luna/report.js";
+import { buildLunaHardComparisonReport, buildLunaUsageReport } from "../../../eval/luna/report.js";
 import { sha256 } from "../../../eval/shared/utilities.js";
 import { runRow } from "../support/records.js";
 
@@ -292,5 +292,121 @@ describe("Luna usage report", () => {
       status: "inconclusive",
     });
     expect(report.easyTokenOverhead.status).toBe("inconclusive");
+  });
+});
+
+describe("Luna hard comparison report", () => {
+  it("reports a paired Baseline interval and separates wrong, failed, and ungraded trials", () => {
+    const hardRow = (
+      taskId: string,
+      condition: EvalRunResult["condition"],
+      repeat: number,
+      correct: boolean | null,
+      status: EvalRunResult["status"] = "completed",
+    ): EvalRunResult =>
+      row(taskId, condition, {
+        phase: "scored",
+        repeat,
+        correct,
+        status,
+        answer: status === "completed" && correct !== null ? (correct ? "4" : "5") : null,
+        error: status === "failed" ? "temporary transport failure" : null,
+        errorKind: status === "failed" ? "Error" : null,
+        stopReason: status === "completed" ? "completed" : status,
+      });
+
+    const hardRows = [
+      hardRow("task-1", "ultrathinking", 1, true),
+      hardRow("task-1", "ultrathinking", 2, false),
+      hardRow("task-2", "ultrathinking", 1, true),
+      hardRow("task-2", "ultrathinking", 2, true),
+      hardRow("task-3", "ultrathinking", 1, false),
+      hardRow("task-3", "ultrathinking", 2, false),
+      hardRow("task-4", "ultrathinking", 1, null, "failed"),
+      hardRow("task-4", "ultrathinking", 2, null),
+      hardRow("task-1", "baseline", 1, false),
+      hardRow("task-1", "baseline", 2, false),
+      hardRow("task-2", "baseline", 1, false),
+      hardRow("task-2", "baseline", 2, true),
+      hardRow("task-3", "baseline", 1, false),
+      hardRow("task-3", "baseline", 2, false),
+      hardRow("task-4", "baseline", 1, false),
+      hardRow("task-4", "baseline", 2, null, "step-limit"),
+    ];
+
+    const report = buildLunaHardComparisonReport({
+      rows: hardRows,
+      taskIds: ["task-1", "task-2", "task-3", "task-4"],
+      modelSlot: "fixture-model",
+      expectedRepeats: 2,
+    });
+
+    expect(report.ultrathinkingVsBaseline).toMatchObject({
+      candidateCondition: "ultrathinking",
+      referenceCondition: "baseline",
+      expectedTasks: 4,
+      pairedTasks: 3,
+      failedRuns: 2,
+      ungradedRuns: 1,
+      meanDifference: 1 / 3,
+      status: "inconclusive",
+    });
+    const lower95 = report.ultrathinkingVsBaseline.lower95;
+    if (lower95 === null) throw new Error("The paired interval should be estimable.");
+    expect(lower95).toBeCloseTo(0.0067, 3);
+    expect(report.outcomesByCondition.ultrathinking).toMatchObject({
+      expectedTrials: 8,
+      completed: 7,
+      correct: 3,
+      incorrect: 3,
+      ungraded: 1,
+      failed: 1,
+      budgetExhausted: 0,
+      stepLimited: 0,
+      noAnswer: 0,
+      missing: 0,
+      duplicate: 0,
+    });
+    expect(report.outcomesByCondition.baseline).toMatchObject({
+      expectedTrials: 8,
+      completed: 7,
+      correct: 1,
+      incorrect: 6,
+      ungraded: 0,
+      failed: 0,
+      stepLimited: 1,
+    });
+  });
+
+  it("requires the two-sided 95 percent interval to exclude zero for a Baseline superiority claim", () => {
+    const taskIds = Array.from({ length: 160 }, (_, index) => `task-${String(index + 1)}`);
+    const rows = taskIds.flatMap((taskId, index) =>
+      [1, 2].flatMap((repeat) => [
+        row(taskId, "baseline", { phase: "scored", repeat, correct: false }),
+        row(taskId, "ultrathinking", {
+          phase: "scored",
+          repeat,
+          correct: index < 3,
+          answer: index < 3 ? "4" : "5",
+        }),
+      ]),
+    );
+
+    const report = buildLunaHardComparisonReport({
+      rows,
+      taskIds,
+      modelSlot: "fixture-model",
+      expectedRepeats: 2,
+    });
+    const comparison = report.ultrathinkingVsBaseline;
+    const oneSidedLower95 = comparison.oneSidedLower95;
+    const lower95 = comparison.lower95;
+    if (oneSidedLower95 === null || lower95 === null) {
+      throw new Error("The paired intervals should be estimable.");
+    }
+
+    expect(oneSidedLower95).toBeGreaterThan(0);
+    expect(lower95).toBeLessThan(0);
+    expect(comparison.status).toBe("inconclusive");
   });
 });

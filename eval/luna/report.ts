@@ -113,6 +113,181 @@ export interface EasyTokenOverhead {
   status: "complete" | "inconclusive";
 }
 
+type HardCondition = "no-mcp" | "baseline" | "ultrathinking";
+
+export interface HardConditionOutcomeCounts {
+  expectedTrials: number;
+  observedTrials: number;
+  completed: number;
+  correct: number;
+  incorrect: number;
+  ungraded: number;
+  failed: number;
+  budgetExhausted: number;
+  stepLimited: number;
+  noAnswer: number;
+  missing: number;
+  duplicate: number;
+}
+
+export interface LunaHardComparisonReport {
+  ultrathinkingVsNoMcp: PairedComparisonResult;
+  ultrathinkingVsBaseline: PairedComparisonResult;
+  outcomesByCondition: Record<HardCondition, HardConditionOutcomeCounts>;
+}
+
+function compareHardCondition(
+  rows: readonly EvalRunResult[],
+  options: {
+    taskIds: readonly string[];
+    modelSlot: string;
+    expectedRepeats: number;
+    referenceCondition: "no-mcp" | "baseline";
+    superiorityRequiresTwoSidedInterval?: boolean;
+  },
+): PairedComparisonResult {
+  const result = analyzePairedComparison(rows, {
+    modelSlot: options.modelSlot,
+    candidateCondition: "ultrathinking",
+    referenceCondition: options.referenceCondition,
+    taskIds: options.taskIds,
+    expectedRepeats: options.expectedRepeats,
+    purpose: "superiority",
+  });
+  if (result.standardError === 0) {
+    return {
+      ...result,
+      lower95: null,
+      upper95: null,
+      oneSidedLower95: null,
+      oneSidedUpper95: null,
+      status: "inconclusive",
+    };
+  }
+  if (options.superiorityRequiresTwoSidedInterval !== true) return result;
+
+  const complete =
+    result.pairedTasks === result.expectedTasks &&
+    result.missingRuns === 0 &&
+    result.failedRuns === 0 &&
+    result.ungradedRuns === 0 &&
+    result.duplicateRuns === 0;
+  return {
+    ...result,
+    status: complete && result.lower95 !== null && result.lower95 > 0 ? "superior" : "inconclusive",
+  };
+}
+
+function outcomeCounts(
+  rows: readonly EvalRunResult[],
+  options: {
+    taskIds: readonly string[];
+    modelSlot: string;
+    condition: HardCondition;
+    expectedRepeats: number;
+  },
+): HardConditionOutcomeCounts {
+  const expectedTaskIds = new Set(options.taskIds);
+  const conditionRows = rows.filter(
+    (row) =>
+      row.phase === "scored" &&
+      row.modelSlot === options.modelSlot &&
+      row.condition === options.condition &&
+      expectedTaskIds.has(row.taskId),
+  );
+  const rowsByTrial = new Map<string, EvalRunResult[]>();
+  for (const row of conditionRows) {
+    const key = `${row.taskId}\0${String(row.repeat)}`;
+    const trialRows = rowsByTrial.get(key) ?? [];
+    trialRows.push(row);
+    rowsByTrial.set(key, trialRows);
+  }
+
+  const counts: HardConditionOutcomeCounts = {
+    expectedTrials: options.taskIds.length * options.expectedRepeats,
+    observedTrials: conditionRows.length,
+    completed: 0,
+    correct: 0,
+    incorrect: 0,
+    ungraded: 0,
+    failed: 0,
+    budgetExhausted: 0,
+    stepLimited: 0,
+    noAnswer: 0,
+    missing: 0,
+    duplicate: 0,
+  };
+
+  for (const taskId of options.taskIds) {
+    for (let repeat = 1; repeat <= options.expectedRepeats; repeat += 1) {
+      const trialRows = rowsByTrial.get(`${taskId}\0${String(repeat)}`) ?? [];
+      if (trialRows.length === 0) {
+        counts.missing += 1;
+        continue;
+      }
+      if (trialRows.length > 1) {
+        counts.duplicate += trialRows.length - 1;
+        continue;
+      }
+      const row = trialRows[0];
+      if (row === undefined) continue;
+      switch (row.status) {
+        case "completed":
+          counts.completed += 1;
+          if (row.correct === true) counts.correct += 1;
+          else if (row.correct === false) counts.incorrect += 1;
+          else counts.ungraded += 1;
+          break;
+        case "failed":
+          counts.failed += 1;
+          break;
+        case "budget-exhausted":
+          counts.budgetExhausted += 1;
+          break;
+        case "step-limit":
+          counts.stepLimited += 1;
+          break;
+        case "no-answer":
+          counts.noAnswer += 1;
+          break;
+      }
+    }
+  }
+
+  counts.duplicate += conditionRows.filter(
+    (row) => row.repeat < 1 || row.repeat > options.expectedRepeats,
+  ).length;
+  return counts;
+}
+
+export function buildLunaHardComparisonReport(options: {
+  rows: readonly EvalRunResult[];
+  taskIds: readonly string[];
+  modelSlot: string;
+  expectedRepeats: number;
+}): LunaHardComparisonReport {
+  return {
+    ultrathinkingVsNoMcp: compareHardCondition(options.rows, {
+      taskIds: options.taskIds,
+      modelSlot: options.modelSlot,
+      expectedRepeats: options.expectedRepeats,
+      referenceCondition: "no-mcp",
+    }),
+    ultrathinkingVsBaseline: compareHardCondition(options.rows, {
+      taskIds: options.taskIds,
+      modelSlot: options.modelSlot,
+      expectedRepeats: options.expectedRepeats,
+      referenceCondition: "baseline",
+      superiorityRequiresTwoSidedInterval: true,
+    }),
+    outcomesByCondition: {
+      "no-mcp": outcomeCounts(options.rows, { ...options, condition: "no-mcp" }),
+      baseline: outcomeCounts(options.rows, { ...options, condition: "baseline" }),
+      ultrathinking: outcomeCounts(options.rows, { ...options, condition: "ultrathinking" }),
+    },
+  };
+}
+
 interface RowTokenUsage {
   inputTokens: number;
   totalTokens: number;
@@ -368,34 +543,32 @@ async function main(directory: string): Promise<void> {
     modelSlot: easy.model.id,
     expectedRepeats: easy.model.repeats,
   });
-  const compare = (taskIds: string[]): PairedComparisonResult => {
-    const result = analyzePairedComparison(hard.rows, {
+  const hardComparison = buildLunaHardComparisonReport({
+    rows: hard.rows,
+    taskIds: hard.tasks.map((task) => task.id),
+    modelSlot: hard.model.id,
+    expectedRepeats: hard.model.repeats,
+  });
+  const compareCategory = (taskIds: string[]): PairedComparisonResult =>
+    compareHardCondition(hard.rows, {
       modelSlot: hard.model.id,
-      candidateCondition: "ultrathinking",
       referenceCondition: "no-mcp",
       taskIds,
       expectedRepeats: hard.model.repeats,
-      purpose: "superiority",
     });
-    if (result.standardError !== 0) return result;
-    return {
-      ...result,
-      lower95: null,
-      upper95: null,
-      oneSidedLower95: null,
-      oneSidedUpper95: null,
-      status: "inconclusive",
-    };
-  };
   const categories = new Set(hard.tasks.map((task) => task.category));
   const report = {
     version: 1,
     corpusSha256: sha256(await readFile(corpusPath)),
-    hard: compare(hard.tasks.map((task) => task.id)),
+    hard: hardComparison.ultrathinkingVsNoMcp,
+    hardVsBaseline: hardComparison.ultrathinkingVsBaseline,
+    hardOutcomesByCondition: hardComparison.outcomesByCondition,
     byCategory: Object.fromEntries(
       Array.from(categories, (category) => [
         category,
-        compare(hard.tasks.filter((task) => task.category === category).map((task) => task.id)),
+        compareCategory(
+          hard.tasks.filter((task) => task.category === category).map((task) => task.id),
+        ),
       ]),
     ),
     easy: usageReport.easy,
