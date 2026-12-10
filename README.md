@@ -1,13 +1,13 @@
-# Ultra Planning
+# Chronovex MCP
 
-Ultra Planning is a Model Context Protocol (MCP) server that gives an AI assistant two tools for multi-step work.
+Chronovex MCP is a Model Context Protocol (MCP) server that gives an AI assistant two tools for multi-step work.
 
 - Use `work_through` when one step depends on another. The assistant passes a short token, the Digest, from one call to the next. That lets the tool flag repeated steps or answers without keeping a history on the server. [Digest and effort settings](docs/digest-and-effort.md)
 - Use `investigation` when you need to keep a debugging history. The assistant can fork a branch for each suspected cause, record the results of tests the host runs, and cite those observations in a conclusion. The server keeps the investigation in memory until you delete it, its HTTP scope expires, or the server stops. [Investigation actions and limits](docs/investigations.md)
 
 ## Build the local preview
 
-The preview package is `ultra-planning@0.2.0-rc.0`. Build it from this checkout with pnpm 12.26.0. Use Node.js 24.11.0 or later in the 24.x series, or Node.js 26 or later.
+The preview package is `chronovex-mcp@0.2.0-rc.0`. Build it from this checkout with pnpm 12.26.0. Use Node.js 24.11.0 or later in the 24.x series, or Node.js 26 or later.
 
 ```sh
 pnpm install
@@ -20,7 +20,7 @@ For a host that launches its own server process, pack the build from the reposit
 
 ```sh
 pnpm pack
-realpath ultra-planning-0.2.0-rc.0.tgz
+realpath chronovex-mcp-0.2.0-rc.0.tgz
 ```
 
 For hosts that use `mcpServers`, add the following entry and replace the example tarball path with yours. The host needs `npx` on its path.
@@ -28,13 +28,13 @@ For hosts that use `mcpServers`, add the following entry and replace the example
 ```json
 {
   "mcpServers": {
-    "ultra-planning": {
+    "chronovex-mcp": {
       "command": "npx",
       "args": [
         "--yes",
         "--package",
-        "/absolute/path/ultra-planning-0.2.0-rc.0.tgz",
-        "ultra-planning"
+        "/absolute/path/chronovex-mcp-0.2.0-rc.0.tgz",
+        "chronovex-mcp"
       ],
       "env": {
         "ULTRATHINKING_TOOLS": "work_through,investigation"

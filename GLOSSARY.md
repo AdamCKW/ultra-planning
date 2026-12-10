@@ -1,4 +1,4 @@
-# Ultra Planning
+# Chronovex MCP
 
 An MCP server for working through multi-step problems and long-running investigations.
 
@@ -67,9 +67,9 @@ _Avoid_: HTTP session
 ## Evaluation
 
 **Condition**:
-One way of running a model in the eval: with no MCP, with the original sequential-thinking server (the **Baseline**), or with Ultra Planning.
+One way of running a model in the eval: with no MCP, with the original sequential-thinking server (the **Baseline**), or with Chronovex MCP.
 _Avoid_: Variant, mode, arm
 
 **Regression**:
-A drop in a model's score over all eval tasks, larger than the agreed margin, when using Ultra Planning compared with no MCP.
+A drop in a model's score over all eval tasks, larger than the agreed margin, when using Chronovex MCP compared with no MCP.
 _Avoid_: Degradation, worse performance
