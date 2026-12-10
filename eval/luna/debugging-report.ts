@@ -71,6 +71,15 @@ export interface DebuggingPairedComparison {
   confidenceInterval95: { lower: number; upper: number } | null;
 }
 
+export interface DebuggingRecoveryAttempt {
+  runId: string;
+  failedTrialsWithoutRows: number;
+  savedRowsAtCheckpoint: number;
+  reportedInputTokensAtCheckpoint: number;
+  reportedOutputTokensAtCheckpoint: number;
+  failureDetail: string | null;
+}
+
 export interface DebuggingInvestigationReport {
   version: 1;
   modelSlot: string;
@@ -85,6 +94,11 @@ export interface DebuggingInvestigationReport {
     availabilityVsNoMcp: DebuggingPairedComparison;
     promptedVsNoMcp: DebuggingPairedComparison;
     promptedUsedVsNoMcp: DebuggingPairedComparison | null;
+  };
+  recovery: {
+    attempts: DebuggingRecoveryAttempt[];
+    failedTrialsWithoutRows: number;
+    trialsWithUnknownUsage: number;
   };
   gainDecision: {
     comparison: "promptedUsedVsNoMcp";
@@ -107,6 +121,7 @@ interface BuildDebuggingInvestigationReportOptions {
   promptedRows: readonly EvalRunResult[];
   modelSlot: string;
   expectedRepeats: number;
+  recoveryAttempts?: readonly DebuggingRecoveryAttempt[];
 }
 
 const runManifestSchema = z.object({
@@ -114,6 +129,19 @@ const runManifestSchema = z.object({
   taskCount: z.number().int().nonnegative(),
   tasksSha256: z.string().regex(/^[0-9a-f]{64}$/),
   executionMode: z.literal("chatgpt-plan"),
+});
+const nonnegativeIntegerSchema = z.number().int().nonnegative();
+const recoveryAttemptSchema = z.object({
+  runId: z.string(),
+  failedTrialsWithoutRows: nonnegativeIntegerSchema,
+  savedRowsAtCheckpoint: nonnegativeIntegerSchema,
+  reportedInputTokensAtCheckpoint: nonnegativeIntegerSchema,
+  reportedOutputTokensAtCheckpoint: nonnegativeIntegerSchema,
+  failureDetail: z.string().nullable(),
+});
+const recoverySchema = z.object({
+  version: z.literal(1),
+  attempts: z.array(recoveryAttemptSchema),
 });
 
 const STANDARD_SYSTEM_PROMPT =
@@ -403,6 +431,7 @@ export function buildDebuggingInvestigationReport({
   promptedRows,
   modelSlot,
   expectedRepeats,
+  recoveryAttempts = [],
 }: BuildDebuggingInvestigationReportOptions): DebuggingInvestigationReport {
   if (tasks.length === 0) throw new Error("Debugging report requires frozen task rows.");
   if (!Number.isSafeInteger(expectedRepeats) || expectedRepeats < 1) {
@@ -424,6 +453,22 @@ export function buildDebuggingInvestigationReport({
   const noMcpRunId = assertOneRun(noMcpRows, "no-MCP");
   const availableRunId = assertOneRun(availableRows, "available");
   const promptedRunId = assertOneRun(promptedRows, "prompted");
+  const allowedRunIds = new Set([availableRunId, promptedRunId].filter((id) => id !== null));
+  for (const attempt of recoveryAttempts) {
+    if (
+      !allowedRunIds.has(attempt.runId) ||
+      !Number.isSafeInteger(attempt.failedTrialsWithoutRows) ||
+      attempt.failedTrialsWithoutRows < 0 ||
+      !Number.isSafeInteger(attempt.savedRowsAtCheckpoint) ||
+      attempt.savedRowsAtCheckpoint < 0 ||
+      !Number.isSafeInteger(attempt.reportedInputTokensAtCheckpoint) ||
+      attempt.reportedInputTokensAtCheckpoint < 0 ||
+      !Number.isSafeInteger(attempt.reportedOutputTokensAtCheckpoint) ||
+      attempt.reportedOutputTokensAtCheckpoint < 0
+    ) {
+      throw new Error(`Unexpected recovery attempt metadata for run ${attempt.runId}.`);
+    }
+  }
   if (noMcpRunId !== null && availableRunId !== null && noMcpRunId !== availableRunId) {
     throw new Error("no-MCP and Investigation-available rows must come from the same run.");
   }
@@ -466,6 +511,10 @@ export function buildDebuggingInvestigationReport({
     usedTaskIds.length === 0
       ? null
       : compareRows(noMcpRows, promptedRows, usedTaskIds, modelSlot, expectedRepeats);
+  const unknownUsageTrials = recoveryAttempts.reduce(
+    (total, attempt) => total + attempt.failedTrialsWithoutRows,
+    0,
+  );
 
   const arms = {
     "no-mcp": summarizeArm(noMcpRows, tasks.length, expectedRepeats),
@@ -494,10 +543,15 @@ export function buildDebuggingInvestigationReport({
       promptedVsNoMcp: promptedComparison,
       promptedUsedVsNoMcp: promptedUsedComparison,
     },
+    recovery: {
+      attempts: [...recoveryAttempts],
+      failedTrialsWithoutRows: unknownUsageTrials,
+      trialsWithUnknownUsage: unknownUsageTrials,
+    },
     gainDecision: makeGainDecision(promptedUsedComparison),
     completeness: {
       trialsComplete: Object.values(arms).every(trialComplete),
-      tokenUsageComplete: Object.values(arms).every(tokenUsageComplete),
+      tokenUsageComplete: Object.values(arms).every(tokenUsageComplete) && unknownUsageTrials === 0,
     },
   };
 }
@@ -555,16 +609,23 @@ export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigat
       `| ${name} | ${String(arm.missingTrials)} | ${String(arm.duplicateTrials)} | ${String(arm.failedTrials)} | ` +
       `${String(arm.ungradedTrials)} | ${String(arm.tokens.incompleteUsageRequests)} | ${String(arm.tokens.incompleteUsageTrials)} |`,
   );
+  const recoveryRows = report.recovery.attempts.map(
+    (attempt) =>
+      `| ${attempt.runId} | ${String(attempt.failedTrialsWithoutRows)} | ${String(attempt.savedRowsAtCheckpoint)} | ` +
+      `${attempt.reportedInputTokensAtCheckpoint.toLocaleString()} | ${attempt.reportedOutputTokensAtCheckpoint.toLocaleString()} | ` +
+      `${attempt.failureDetail ?? "not captured"} |`,
+  );
 
   return [
     "# Debugging Investigation comparison",
     "",
     `Model slot: ${report.modelSlot}. Tasks: ${String(report.taskCount)}. Repeats per arm: ${String(report.repeatsPerCondition)}.`,
     `Trial data complete: ${String(report.completeness.trialsComplete)}. Token usage complete: ${String(report.completeness.tokenUsageComplete)}.`,
+    `Failed attempts without persisted rows: ${String(report.recovery.failedTrialsWithoutRows)}; token usage unknown for ${String(report.recovery.trialsWithUnknownUsage)}.`,
     "",
     "## Results by arm",
     "",
-    "Input, output, and total tokens are observed totals. Missing request counts remain explicit.",
+    "Input, output, and total tokens are observed totals from persisted result rows. Missing request counts remain explicit.",
     "",
     "| Arm | Correct / graded | Accuracy | Trials with Investigation | Investigation calls | isError / MCP calls | Input tokens | Output tokens | Total tokens |",
     "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -589,6 +650,14 @@ export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigat
     "| Arm | Missing trials | Duplicate trials | Failed trials | Ungraded trials | Requests missing complete usage | Trials with incomplete usage |",
     "|---|---:|---:|---:|---:|---:|---:|",
     ...completenessRows,
+    "",
+    "## Recovered attempts with unknown usage",
+    "",
+    "These failed attempts were retried successfully, but the runner did not persist their result rows or token usage. Checkpoint token totals below are the runner-reported totals at that time and exclude unknown failed-trial usage.",
+    "",
+    "| Run | Failed trials without rows | Saved rows at checkpoint | Reported input tokens | Reported output tokens | Failure detail |",
+    "|---|---:|---:|---:|---:|---|",
+    ...(recoveryRows.length > 0 ? recoveryRows : ["| none | 0 | 0 | 0 | 0 | none |"]),
     "",
   ].join("\n");
 }
@@ -677,6 +746,13 @@ async function main(directory: string): Promise<void> {
     throw new Error("The task file does not match the current 40 fixed Luna debugging tasks.");
   }
   const taskSha256 = sha256(taskContents);
+  const recoveryPath = path.join(directory, "recovery.json");
+  const recoveryContent = await readFile(recoveryPath, "utf8");
+  const recovery = recoverySchema.parse(JSON.parse(recoveryContent));
+  const allowedRunIds = new Set([availableConfig.runId, promptedConfig.runId]);
+  if (recovery.attempts.some((attempt) => !allowedRunIds.has(attempt.runId))) {
+    throw new Error("Recovery metadata references a run outside the frozen configs.");
+  }
   const availableResultsPath = path.resolve(availableConfigDirectory, availableConfig.resultsPath);
   const promptedResultsPath = path.resolve(promptedConfigDirectory, promptedConfig.resultsPath);
   const [availableText, promptedText] = await Promise.all([
@@ -707,6 +783,7 @@ async function main(directory: string): Promise<void> {
     promptedRows,
     modelSlot: availableConfig.models[0]?.id ?? "",
     expectedRepeats: 2,
+    recoveryAttempts: recovery.attempts,
   });
   const markdown = renderDebuggingInvestigationMarkdown(report);
   const suffix =

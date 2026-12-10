@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildDebuggingInvestigationReport } from "../../../eval/luna/debugging-report.js";
+import {
+  buildDebuggingInvestigationReport,
+  renderDebuggingInvestigationMarkdown,
+} from "../../../eval/luna/debugging-report.js";
 import { runRow } from "../support/records.js";
 
 import type { EvalRunResult, EvalTask, StepLog } from "../../../eval/shared/schema.js";
@@ -260,6 +263,80 @@ describe("debugging Investigation report", () => {
     });
     expect(report.gainDecision.decision).toBe("inconclusive");
     expect(report.completeness).toMatchObject({ trialsComplete: false, tokenUsageComplete: false });
+  });
+
+  it("keeps usage unknown for recovered trial attempts visible", () => {
+    const noMcpRows = rowsFor(
+      "no-mcp",
+      [
+        [true, true],
+        [true, true],
+      ],
+      [
+        [false, false],
+        [false, false],
+      ],
+    );
+    const availableRows = rowsFor(
+      "ultrathinking",
+      [
+        [true, true],
+        [true, true],
+      ],
+      [
+        [false, false],
+        [false, false],
+      ],
+    );
+    const promptedRows = rowsFor(
+      "ultrathinking",
+      [
+        [true, true],
+        [true, true],
+      ],
+      [
+        [true, true],
+        [true, true],
+      ],
+      {},
+      true,
+    );
+
+    const report = buildDebuggingInvestigationReport({
+      tasks,
+      noMcpRows,
+      availableRows,
+      promptedRows,
+      modelSlot: "gpt-6-luna-none",
+      expectedRepeats: 2,
+      recoveryAttempts: [
+        {
+          runId: "available-run",
+          failedTrialsWithoutRows: 1,
+          savedRowsAtCheckpoint: 98,
+          reportedInputTokensAtCheckpoint: 159_464,
+          reportedOutputTokensAtCheckpoint: 5_917,
+          failureDetail: null,
+        },
+        {
+          runId: "prompted-run",
+          failedTrialsWithoutRows: 1,
+          savedRowsAtCheckpoint: 39,
+          reportedInputTokensAtCheckpoint: 278_284,
+          reportedOutputTokensAtCheckpoint: 11_022,
+          failureDetail: "HTTP 504",
+        },
+      ],
+    });
+
+    expect(report.recovery).toMatchObject({
+      failedTrialsWithoutRows: 2,
+      trialsWithUnknownUsage: 2,
+    });
+    expect(report.completeness).toMatchObject({ trialsComplete: true, tokenUsageComplete: false });
+    expect(renderDebuggingInvestigationMarkdown(report)).toContain(
+      "Failed attempts without persisted rows: 2; token usage unknown for 2.",
+    );
   });
 
   it("calls a gain only when the fully-used task-paired interval is above zero", () => {
