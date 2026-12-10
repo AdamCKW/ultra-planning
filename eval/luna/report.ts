@@ -12,7 +12,7 @@ import { sha256 } from "../shared/utilities.js";
 
 import type { PairedComparisonResult } from "../analysis/scoring.js";
 import type { ChatGPTPlanSlot } from "../run/config.js";
-import type { EvalRunResult, EvalTask } from "../shared/schema.js";
+import type { Condition, EvalRunResult, EvalTask } from "../shared/schema.js";
 
 const corpusSchema = z.object({
   version: z.literal(1),
@@ -27,11 +27,17 @@ const runManifestSchema = z.object({
   fixtureMechanicsOnly: z.literal(false),
 });
 
-interface ConditionUsage {
+export interface ConditionUsage {
   trials: number;
   trialsWithToolCalls: number;
   toolCallRate: number | null;
   toolCalls: number;
+  thoughtCountP50: number | null;
+  thoughtCountP90: number | null;
+  thoughtCountMaximum: number | null;
+  isErrorResults: number;
+  toolDefinitionTokens: number;
+  requestsWithToolDefinitions: number;
   requestsLogged: number;
   inputTokens: number;
   requestsWithInputTokens: number;
@@ -39,28 +45,205 @@ interface ConditionUsage {
   requestsWithOutputTokens: number;
 }
 
-function usageByCondition(rows: readonly EvalRunResult[]): Record<string, ConditionUsage> {
-  return Object.fromEntries(
-    (["no-mcp", "ultrathinking"] as const).map((condition) => {
-      const conditionRows = rows.filter((row) => row.condition === condition);
-      const steps = conditionRows.flatMap((row) => row.steps);
-      const toolTrials = conditionRows.filter((row) => row.toolCallCount > 0).length;
-      return [
-        condition,
-        {
-          trials: conditionRows.length,
-          trialsWithToolCalls: toolTrials,
-          toolCallRate: conditionRows.length === 0 ? null : toolTrials / conditionRows.length,
-          toolCalls: conditionRows.reduce((sum, row) => sum + row.toolCallCount, 0),
-          requestsLogged: steps.length,
-          inputTokens: steps.reduce((sum, step) => sum + (step.usage.inputTokens ?? 0), 0),
-          requestsWithInputTokens: steps.filter((step) => step.usage.inputTokens !== null).length,
-          outputTokens: steps.reduce((sum, step) => sum + (step.usage.outputTokens ?? 0), 0),
-          requestsWithOutputTokens: steps.filter((step) => step.usage.outputTokens !== null).length,
-        },
-      ];
+function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const ordered = values.toSorted((left, right) => left - right);
+  const middle = Math.floor(ordered.length / 2);
+  const lower = ordered[middle - 1];
+  const upper = ordered[middle];
+  return lower !== undefined && upper !== undefined && ordered.length % 2 === 0
+    ? (lower + upper) / 2
+    : (ordered[middle] ?? null);
+}
+
+function percentileNearestRank(values: readonly number[], percentile: number): number | null {
+  if (values.length === 0) return null;
+  const ordered = values.toSorted((left, right) => left - right);
+  return ordered[Math.ceil(percentile * ordered.length) - 1] ?? null;
+}
+
+function usageForCondition(rows: readonly EvalRunResult[], condition: Condition): ConditionUsage {
+  const conditionRows = rows.filter((row) => row.condition === condition);
+  const steps = conditionRows.flatMap((row) => row.steps);
+  const toolTrials = conditionRows.filter((row) => row.toolCallCount > 0).length;
+  const thoughtCounts = conditionRows.map((row) => row.thoughtCount);
+  return {
+    trials: conditionRows.length,
+    trialsWithToolCalls: toolTrials,
+    toolCallRate: conditionRows.length === 0 ? null : toolTrials / conditionRows.length,
+    toolCalls: conditionRows.reduce((sum, row) => sum + row.toolCallCount, 0),
+    thoughtCountP50: median(thoughtCounts),
+    thoughtCountP90: percentileNearestRank(thoughtCounts, 0.9),
+    thoughtCountMaximum: thoughtCounts.length === 0 ? null : Math.max(...thoughtCounts),
+    isErrorResults: conditionRows.reduce((sum, row) => sum + row.isErrorCount, 0),
+    toolDefinitionTokens: conditionRows.reduce((sum, row) => sum + row.toolDefinitionTokens, 0),
+    requestsWithToolDefinitions: steps.filter((step) => step.toolDefinitionTokens > 0).length,
+    requestsLogged: steps.length,
+    inputTokens: steps.reduce((sum, step) => sum + (step.usage.inputTokens ?? 0), 0),
+    requestsWithInputTokens: steps.filter((step) => step.usage.inputTokens !== null).length,
+    outputTokens: steps.reduce((sum, step) => sum + (step.usage.outputTokens ?? 0), 0),
+    requestsWithOutputTokens: steps.filter((step) => step.usage.outputTokens !== null).length,
+  };
+}
+
+function usageByCondition(rows: readonly EvalRunResult[]): Record<Condition, ConditionUsage> {
+  return {
+    "no-mcp": usageForCondition(rows, "no-mcp"),
+    baseline: usageForCondition(rows, "baseline"),
+    ultrathinking: usageForCondition(rows, "ultrathinking"),
+    "ultrathinking-revision": usageForCondition(rows, "ultrathinking-revision"),
+    "ultrathinking-second-pass": usageForCondition(rows, "ultrathinking-second-pass"),
+  };
+}
+
+export interface EasyTokenOverhead {
+  noCallOverheadTokens: number | null;
+  callingTrialExtraTokens: number | null;
+  cacheAdjustedTokenCost: number | null;
+  noCallTrials: number;
+  callingTrials: number;
+  completePairs: number;
+  incompletePairs: number;
+  status: "complete" | "inconclusive";
+}
+
+interface RowTokenUsage {
+  inputTokens: number;
+  totalTokens: number;
+  cacheAdjustedTokens: number;
+}
+
+function rowTokenUsage(row: EvalRunResult): RowTokenUsage | null {
+  if (row.steps.length === 0) return null;
+  const usage: RowTokenUsage = { inputTokens: 0, totalTokens: 0, cacheAdjustedTokens: 0 };
+  for (const step of row.steps) {
+    const inputTokens = step.usage.inputTokens;
+    const stepTotal =
+      step.usage.totalTokens ??
+      (inputTokens !== null && step.usage.outputTokens !== null
+        ? inputTokens + step.usage.outputTokens
+        : null);
+    if (inputTokens === null || stepTotal === null) return null;
+    usage.inputTokens += inputTokens;
+    usage.totalTokens += stepTotal;
+    usage.cacheAdjustedTokens += Math.max(0, stepTotal - (step.usage.cachedInputTokens ?? 0));
+  }
+  return usage;
+}
+
+function average(values: readonly number[]): number | null {
+  return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+export function easyTokenOverhead(options: {
+  rows: readonly EvalRunResult[];
+  taskIds: readonly string[];
+  modelSlot: string;
+  expectedRepeats: number;
+}): EasyTokenOverhead {
+  if (options.taskIds.length === 0) throw new Error("Easy-token report requires frozen task ids.");
+  if (!Number.isSafeInteger(options.expectedRepeats) || options.expectedRepeats < 1) {
+    throw new Error("Easy-token report expectedRepeats must be a positive integer.");
+  }
+
+  const expectedTasks = new Set(options.taskIds);
+  const byTaskRepeat = new Map<
+    string,
+    Partial<Record<"no-mcp" | "ultrathinking", EvalRunResult[]>>
+  >();
+  for (const row of options.rows) {
+    if (
+      row.phase !== "easy" ||
+      row.modelSlot !== options.modelSlot ||
+      !expectedTasks.has(row.taskId) ||
+      (row.condition !== "no-mcp" && row.condition !== "ultrathinking")
+    ) {
+      continue;
+    }
+    const key = `${row.taskId}\0${String(row.repeat)}`;
+    const pair = byTaskRepeat.get(key) ?? {};
+    const conditionRows = pair[row.condition] ?? [];
+    conditionRows.push(row);
+    pair[row.condition] = conditionRows;
+    byTaskRepeat.set(key, pair);
+  }
+
+  const noCallOverheads: number[] = [];
+  const callingTrialExtras: number[] = [];
+  const cacheAdjustedCosts: number[] = [];
+  let completePairs = 0;
+  let incompletePairs = 0;
+  let noCallTrials = 0;
+  let callingTrials = 0;
+
+  for (const taskId of options.taskIds) {
+    for (let repeat = 1; repeat <= options.expectedRepeats; repeat += 1) {
+      const pair = byTaskRepeat.get(`${taskId}\0${String(repeat)}`);
+      const noMcpRows = pair?.["no-mcp"] ?? [];
+      const ultraRows = pair?.ultrathinking ?? [];
+      if (noMcpRows.length !== 1 || ultraRows.length !== 1) {
+        incompletePairs += 1;
+        continue;
+      }
+      const noMcp = noMcpRows[0];
+      const ultra = ultraRows[0];
+      if (noMcp === undefined || ultra === undefined) {
+        incompletePairs += 1;
+        continue;
+      }
+      const noMcpUsage = rowTokenUsage(noMcp);
+      const ultraUsage = rowTokenUsage(ultra);
+      if (noMcpUsage === null || ultraUsage === null) {
+        incompletePairs += 1;
+        continue;
+      }
+
+      completePairs += 1;
+      if (ultra.toolCallCount === 0) {
+        noCallTrials += 1;
+        noCallOverheads.push(ultraUsage.inputTokens - noMcpUsage.inputTokens);
+      } else {
+        callingTrials += 1;
+        callingTrialExtras.push(ultraUsage.totalTokens - noMcpUsage.totalTokens);
+      }
+      cacheAdjustedCosts.push(ultraUsage.cacheAdjustedTokens - noMcpUsage.cacheAdjustedTokens);
+    }
+  }
+
+  const expectedPairs = options.taskIds.length * options.expectedRepeats;
+  return {
+    noCallOverheadTokens: average(noCallOverheads),
+    callingTrialExtraTokens: average(callingTrialExtras),
+    cacheAdjustedTokenCost: average(cacheAdjustedCosts),
+    noCallTrials,
+    callingTrials,
+    completePairs,
+    incompletePairs,
+    status: completePairs === expectedPairs && incompletePairs === 0 ? "complete" : "inconclusive",
+  };
+}
+
+export function buildLunaUsageReport(options: {
+  hardRows: readonly EvalRunResult[];
+  easyRows: readonly EvalRunResult[];
+  easyTaskIds: readonly string[];
+  modelSlot: string;
+  expectedRepeats: number;
+}): {
+  hardUsageByCondition: Record<Condition, ConditionUsage>;
+  easyUsageByCondition: Record<Condition, ConditionUsage>;
+  easyTokenOverhead: EasyTokenOverhead;
+} {
+  return {
+    hardUsageByCondition: usageByCondition(options.hardRows),
+    easyUsageByCondition: usageByCondition(options.easyRows),
+    easyTokenOverhead: easyTokenOverhead({
+      rows: options.easyRows,
+      taskIds: options.easyTaskIds,
+      modelSlot: options.modelSlot,
+      expectedRepeats: options.expectedRepeats,
     }),
-  );
+  };
 }
 
 async function loadRun(
@@ -157,6 +340,13 @@ async function main(directory: string): Promise<void> {
     loadRun(directory, "hard", corpus.files),
     loadRun(directory, "easy", corpus.files),
   ]);
+  const usageReport = buildLunaUsageReport({
+    hardRows: hard.rows,
+    easyRows: easy.rows,
+    easyTaskIds: easy.tasks.map((task) => task.id),
+    modelSlot: easy.model.id,
+    expectedRepeats: easy.model.repeats,
+  });
   const compare = (taskIds: string[]): PairedComparisonResult => {
     const result = analyzePairedComparison(hard.rows, {
       modelSlot: hard.model.id,
@@ -195,8 +385,9 @@ async function main(directory: string): Promise<void> {
       maximumToolCallRate: 0.2,
       maximumMedianTokenRatio: 1.5,
     }),
-    hardUsageByCondition: usageByCondition(hard.rows),
-    easyUsageByCondition: usageByCondition(easy.rows),
+    hardUsageByCondition: usageReport.hardUsageByCondition,
+    easyUsageByCondition: usageReport.easyUsageByCondition,
+    easyTokenOverhead: usageReport.easyTokenOverhead,
   };
   const reportPath = path.join(directory, "comparison.json");
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);

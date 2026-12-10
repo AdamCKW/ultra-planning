@@ -12,7 +12,8 @@ server.registerTool(
     description: "Local deterministic fixture for marked Nudge telemetry.",
     inputSchema: thoughtInputSchema,
   },
-  () => ({
+  ({ kind, content }) => ({
+    ...(kind === "step" && content === "Return an MCP isError result." && { isError: true }),
     content: [{ type: "text", text: `${NUDGE_MARKER} Fixture advice.\ndigest: fixture` }],
   }),
 );
