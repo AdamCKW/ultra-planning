@@ -845,7 +845,7 @@ export function registerHttpInvestigation(
     {
       description: `Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep HTTP Investigations in an isolated server scope. For short tasks, answer directly or use work_through.
 
-Start a new scope with open without scopeId. Save the returned scopeId and pass it to every later action, including additional open, list, and delete. Keep scopeId private and pass it only with requests in that scope. Reopen if inactivity or server shutdown expires the scope.
+Open without a scope to start one. Pass the returned scope to each later action in that scope. Keep it private. Reopen if it expires.
 
 ${commonActionInstructions}`,
       inputSchema: httpInputSchema,
