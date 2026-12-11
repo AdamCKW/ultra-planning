@@ -2,18 +2,38 @@ import { createMCPClient } from "@ai-sdk/mcp";
 import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 import { MockLanguageModelV4 } from "ai/test";
 import { countTokens } from "gpt-tokenizer";
-import { describe, expect, it } from "vite-plus/test";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { createFixtureModel, textAnswer, toolCall } from "../../../eval/fixtures/model.js";
 import { nudgeFixtureServer } from "../../../eval/fixtures/servers.js";
+import { createProviderModel } from "../../../eval/run/providers.js";
 import { runEvaluation } from "../../../eval/run/runner.js";
 import { MemoryBudgetLedger } from "../../../eval/run/spend.js";
+import { jsonObjectSchema, jsonValueSchema } from "../../../eval/shared/json.js";
 import { sha256 } from "../../../eval/shared/utilities.js";
 import { TOOL_NAME } from "../../../src/mcp/server.js";
 import { evaluationConfig, fixtureSlot, runRow } from "../support/records.js";
 
-import type { ModelSlot } from "../../../eval/run/config.js";
+import type { ApiModelSlot, ModelSlot } from "../../../eval/run/config.js";
+import type { JsonValue } from "../../../eval/shared/json.js";
 import type { EvalRunResult, EvalTask } from "../../../eval/shared/schema.js";
+
+const server = setupServer();
+
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+});
+
+afterEach(() => {
+  server.resetHandlers();
+  vi.unstubAllEnvs();
+});
+
+afterAll(() => {
+  server.close();
+});
 
 const task: EvalTask = {
   id: "fixture-math-1",
@@ -129,6 +149,80 @@ describe("evaluation task runner", () => {
       Math.abs((row.steps[0]?.toolDefinitionTokens ?? 0) - expectedDefinitionTokens) /
         expectedDefinitionTokens,
     ).toBeLessThanOrEqual(0.05);
+  });
+
+  it("records Anthropic tool telemetry from normalized wire definitions", async () => {
+    const slot: ApiModelSlot = {
+      id: "anthropic-fake",
+      provider: "anthropic",
+      model: "claude-3-5-haiku-latest",
+      credentialEnv: "ANTHROPIC_API_KEY",
+      inputUsdPerMillion: 1,
+      outputUsdPerMillion: 1,
+      maxOutputTokens: 128,
+      repeats: 1,
+    };
+    vi.stubEnv("ANTHROPIC_API_KEY", "fake-anthropic-key");
+    const debuggingTask: EvalTask = {
+      id: "anthropic-debugging-1",
+      category: "debugging",
+      graderId: "debugging-diagnosis-v1",
+      prompt: "Private prompt marker; diagnose the fixture.",
+      expectedAnswer: "4",
+      graderData: {
+        probes: [{ id: "fixture-probe", source: "const value = 4", expression: "value" }],
+      },
+    };
+    let wireTools: JsonValue[] | undefined;
+    let capturedProviderTools: readonly JsonValue[] | undefined;
+    server.use(
+      http.post("https://api.anthropic.com/v1/messages", async ({ request }) => {
+        const requestBody = jsonObjectSchema.parse(await request.json());
+        const definitions = jsonValueSchema.safeParse(requestBody["tools"]);
+        if (!definitions.success || !Array.isArray(definitions.data)) {
+          throw new Error("Expected the Anthropic Messages request to contain tools.");
+        }
+        wireTools = definitions.data;
+        return HttpResponse.json({
+          id: "msg_fake",
+          type: "message",
+          role: "assistant",
+          model: "claude-3-5-haiku-latest",
+          content: [{ type: "text", text: "4" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 12, output_tokens: 1 },
+        });
+      }),
+    );
+
+    const result = await runEvaluation({
+      config: evaluationConfig({
+        conditions: ["no-mcp"],
+        models: [slot],
+        maxSteps: 1,
+      }),
+      tasks: [debuggingTask],
+      ledger: MemoryBudgetLedger.create(9.5),
+      createModel: (providerSlot, context) =>
+        createProviderModel(providerSlot, (definitions) => {
+          capturedProviderTools = definitions;
+          context.onProviderRequestTools?.(definitions);
+        }),
+    });
+    const row = result.rows[0];
+    const step = row?.steps[0];
+    if (row === undefined || step === undefined || wireTools === undefined) {
+      throw new Error("Expected the fake Anthropic request and a completed result row.");
+    }
+    const serializedWireTools = JSON.stringify(wireTools);
+
+    expect(row).toMatchObject({ status: "completed", answer: "4" });
+    expect(capturedProviderTools).toEqual(wireTools);
+    expect(serializedWireTools).not.toContain("Private prompt marker");
+    expect(step.toolDefinitionBasis).toBe("provider-request");
+    expect(step.toolDefinitionTokens).toBe(countTokens(serializedWireTools));
+    expect(step.toolDefinitionsSha256).toBe(sha256(serializedWireTools));
   });
 
   it("reserves the last request for an answer when tool calls continue", async () => {

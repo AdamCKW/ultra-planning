@@ -1,9 +1,9 @@
-import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI, openai } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { z } from "zod";
 
-import { jsonValueSchema } from "../shared/json.js";
+import { jsonObjectSchema, jsonValueSchema } from "../shared/json.js";
 
 import type { JsonValue } from "../shared/json.js";
 import type { ApiModelSlot, ChatGPTPlanSlot, ModelSlot } from "./config.js";
@@ -76,7 +76,32 @@ function credentialFor(slot: ApiModelSlot): string | undefined {
   return credential;
 }
 
-export function createProviderModel(slot: ModelSlot): LanguageModel {
+function anthropicFetch(
+  onProviderRequestTools?: (definitions: readonly JsonValue[]) => void,
+): typeof fetch {
+  return async (input, init) => {
+    const body = init?.body;
+    if (onProviderRequestTools !== undefined && typeof body === "string") {
+      try {
+        const request = jsonObjectSchema.safeParse(JSON.parse(body));
+        if (request.success) {
+          const definitions = jsonValueSchema.safeParse(request.data["tools"]);
+          if (definitions.success && Array.isArray(definitions.data)) {
+            onProviderRequestTools(definitions.data);
+          }
+        }
+      } catch {
+        // Telemetry is best effort; never block the provider request.
+      }
+    }
+    return await fetch(input, init);
+  };
+}
+
+export function createProviderModel(
+  slot: ModelSlot,
+  onProviderRequestTools?: (definitions: readonly JsonValue[]) => void,
+): LanguageModel {
   if (slot.provider === "openai-chatgpt-plan") {
     throw new Error("ChatGPT plan slots require a local run with --chatgpt-plan.");
   }
@@ -87,8 +112,10 @@ export function createProviderModel(slot: ModelSlot): LanguageModel {
   const credential = credentialFor(slot);
   switch (slot.provider) {
     case "anthropic": {
-      const provider =
-        credential === undefined ? anthropic : createAnthropic({ apiKey: credential });
+      const provider = createAnthropic({
+        ...(credential !== undefined && { apiKey: credential }),
+        fetch: anthropicFetch(onProviderRequestTools),
+      });
       return provider(slot.model);
     }
     case "openai-chat": {

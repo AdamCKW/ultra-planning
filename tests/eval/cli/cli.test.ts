@@ -203,4 +203,32 @@ describe("evaluation CLI task-to-result path", () => {
     });
     expect(resumed.slice(1).every((row) => row.toolDefinitionsSha256 !== null)).toBe(true);
   });
+
+  it("rejects resuming a result manifest from a different integration revision", async () => {
+    await using directory = await createTempDirectory();
+    const configPath = path.join(directory.path, "run.json");
+    const taskPath = path.join(directory.path, "tasks.jsonl");
+    const resultsPath = path.join(directory.path, "results.jsonl");
+    const config = evaluationConfig({
+      models: [{ ...fixtureSlot, repeats: 1 }],
+      taskFile: taskPath,
+      ledgerPath: path.join(directory.path, "budget.json"),
+      resultsPath,
+    });
+    await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    await writeFile(
+      taskPath,
+      '{"id":"resume-revision-1","category":"math","prompt":"What is 2 + 2?","expectedAnswer":"4"}\n',
+    );
+
+    await runEvaluationCommand(["--config", configPath, "--fixture"]);
+    const manifestPath = `${resultsPath}.manifest.json`;
+    const manifest = jsonObjectSchema.parse(JSON.parse(await readFile(manifestPath, "utf8")));
+    manifest["integrationCommit"] = "0".repeat(40);
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    await expect(
+      runEvaluationCommand(["--config", configPath, "--fixture", "--resume"]),
+    ).rejects.toThrow("Cannot resume after changing the run manifest.");
+  });
 });

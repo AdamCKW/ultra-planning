@@ -45,6 +45,12 @@ const investigationInputSchema = z.looseObject({
   required: z.array(z.string()),
   additionalProperties: z.boolean(),
 });
+const investigationSummarySchema = z.object({ id: z.string(), title: z.string() });
+const investigationPageSchema = z.object({
+  items: z.array(investigationSummarySchema),
+  nextOffset: z.number().nullable(),
+});
+const listPageSchema = z.object({ investigations: investigationPageSchema });
 
 const binary = process.env["ULTRA_PLANNING_TEST_BIN"];
 const command = {
@@ -90,6 +96,16 @@ function expectStrictObjects(value: JsonValue): void {
   for (const child of Object.values(value)) expectStrictObjects(child);
 }
 
+function expectNoDefaultKeywords(value: JsonValue): void {
+  if (Array.isArray(value)) {
+    for (const child of value) expectNoDefaultKeywords(child);
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  expect(Object.hasOwn(value, "default")).toBe(false);
+  for (const child of Object.values(value)) expectNoDefaultKeywords(child);
+}
+
 it("advertises valid flat action arguments to AI SDK models", async () => {
   const client = await createMCPClient({ transport: new StdioMCPTransport(command) });
   try {
@@ -104,6 +120,7 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
     expect(modelTool.description).toContain("retain Branches and host Observations");
     expect(modelTool.description).not.toMatch(/\b(note|reasoning|thinking|trace)\b/i);
     const modelSchema = modelToolInputSchema.parse(modelTool.inputSchema).jsonSchema;
+    expectNoDefaultKeywords(jsonValueSchema.parse(modelSchema));
     expect(modelSchema["properties"]["title"]?.["description"]).toContain("short title");
     expect(modelSchema["properties"]["content"]?.["description"]).toContain(
       "relevant context, decision, or result as a Thought",
@@ -147,6 +164,30 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
         arguments: { action: "list", title: open.title },
       }),
     ).toMatchObject({ isError: true });
+  } finally {
+    await client.close();
+  }
+});
+
+it("keeps server pagination defaults when callers omit the page fields", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    for (let index = 0; index < 6; index += 1) {
+      expect(
+        (
+          await call({
+            action: "open",
+            title: "Page " + String(index),
+            content: "First Thought " + String(index),
+          })
+        ).isError,
+      ).not.toBe(true);
+    }
+
+    const firstPage = listPageSchema.parse((await call({ action: "list" })).structuredContent);
+    expect(firstPage.investigations.items).toHaveLength(5);
+    expect(firstPage.investigations.nextOffset).toBe(5);
   } finally {
     await client.close();
   }

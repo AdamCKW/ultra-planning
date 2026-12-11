@@ -86,9 +86,19 @@ describe("Luna usage report", () => {
   it("recognizes a copied run's relative working directory while preserving absolute provenance", () => {
     expect(
       sameRunRelativeCwd(
+        "/home/original/run",
+        "server",
+        "tasks/hard.jsonl",
+        "/home/original/run/tasks/hard.jsonl",
+        "/home/original/run/server",
+      ),
+    ).toBe(true);
+    expect(
+      sameRunRelativeCwd(
         "/tmp/replay-copy",
         "server",
-        "/home/original/run/hard.jsonl",
+        "tasks/hard.jsonl",
+        "/home/original/run/tasks/hard.jsonl",
         "/home/original/run/server",
       ),
     ).toBe(true);
@@ -96,7 +106,8 @@ describe("Luna usage report", () => {
       sameRunRelativeCwd(
         "/tmp/replay-copy",
         "/home/original/shared-server",
-        "/home/original/run/hard.jsonl",
+        "tasks/hard.jsonl",
+        "/home/original/run/tasks/hard.jsonl",
         "/home/original/shared-server",
       ),
     ).toBe(true);
@@ -104,7 +115,8 @@ describe("Luna usage report", () => {
       sameRunRelativeCwd(
         "/tmp/replay-copy",
         "other-server",
-        "/home/original/run/hard.jsonl",
+        "tasks/hard.jsonl",
+        "/home/original/run/tasks/hard.jsonl",
         "/home/original/run/server",
       ),
     ).toBe(false);
@@ -137,7 +149,6 @@ describe("Luna usage report", () => {
     for (const call of [
       { name: "work_through", input: { kind: "check", content: "check" } },
       { name: "shell", input: { command: "arbitrary" } },
-      { name: "run_probe", input: { probeId: "unknown-probe" } },
     ]) {
       const invalid = row("debug-probe", "no-mcp", {
         toolCallCount: 1,
@@ -146,6 +157,34 @@ describe("Luna usage report", () => {
       });
       expect(() => assertAllowedNoMcpCalls(invalid, debuggingTask)).toThrow(/no-MCP.*run_probe/i);
     }
+
+    const rejectedProbeAttempts = row("debug-probe", "no-mcp", {
+      toolCallCount: 2,
+      toolCalled: true,
+      steps: [
+        {
+          ...usageStep(0, 10, 5, null),
+          toolCalls: [
+            { name: "run_probe", input: { probeId: "unknown-probe" } },
+            { name: "run_probe", input: { probeId: "" } },
+          ],
+        },
+      ],
+    });
+    const rejectedProbeCalls = assertAllowedNoMcpCalls(rejectedProbeAttempts, debuggingTask);
+    expect(rejectedProbeCalls).toBe(2);
+    const report = buildLunaUsageReport({
+      hardRows: [rejectedProbeAttempts],
+      easyRows: [],
+      easyTaskIds: ["easy-placeholder"],
+      modelSlot: rejectedProbeAttempts.modelSlot,
+      expectedRepeats: 1,
+      hardRejectedProbeCallsByCondition: { "no-mcp": rejectedProbeCalls },
+    });
+    expect(report.hardUsageByCondition["no-mcp"]).toMatchObject({
+      toolCalls: 2,
+      rejectedProbeCalls: 2,
+    });
 
     const nonDebugTask = {
       ...debuggingTask,

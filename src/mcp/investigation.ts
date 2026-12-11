@@ -251,12 +251,14 @@ function simplifyJsonSchema(schema: JsonSchemaValue): JsonSchemaValue {
     };
     delete simplified.oneOf;
     delete simplified.pattern;
+    delete simplified.default;
     return simplified;
   }
 
   const simplified: JsonSchema = { ...schema };
   delete simplified.oneOf;
   delete simplified.pattern;
+  delete simplified.default;
   if (schema.properties !== undefined) {
     simplified.properties = Object.fromEntries(
       Object.entries(schema.properties).map(([propertyName, value]) => [

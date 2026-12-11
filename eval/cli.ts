@@ -301,7 +301,7 @@ export async function runEvaluationCommand(
           ? (slot, modelContext) =>
               slot.provider === "openai-chatgpt-plan" && createPlanModel !== undefined
                 ? createPlanModel(slot, modelContext.onProviderRequestTools)
-                : createProviderModel(slot)
+                : createProviderModel(slot, modelContext.onProviderRequestTools)
           : (slot, context) => fixtures.createFixtureModel(slot, context, config.fixtureScenario),
       onResult: async (row) => {
         if (!shouldPersistResultRow(argumentsParsed.mode, row)) return;

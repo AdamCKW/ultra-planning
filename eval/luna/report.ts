@@ -42,6 +42,7 @@ export interface ConditionUsage {
   trialsWithToolCalls: number;
   toolCallRate: number | null;
   toolCalls: number;
+  rejectedProbeCalls: number;
   thoughtCountP50: number | null;
   thoughtCountP90: number | null;
   thoughtCountMaximum: number | null;
@@ -135,6 +136,7 @@ function toolDefinitionUsage(steps: readonly EvalRunResult["steps"][number][]): 
 export function sameRunRelativeCwd(
   reportDirectory: string,
   configuredCwd: string | undefined,
+  configuredTaskFile: string,
   recordedTaskFile: string,
   recordedCwd: string | undefined,
 ): boolean {
@@ -147,19 +149,28 @@ export function sameRunRelativeCwd(
     return path.resolve(configuredCwd) === path.resolve(recordedCwd);
   }
   const reportRoot = path.resolve(reportDirectory);
-  const recordedRoot = path.dirname(path.resolve(recordedTaskFile));
+  const configuredTaskDirectory = path.dirname(path.resolve(reportRoot, configuredTaskFile));
+  const recordedTaskDirectory = path.dirname(path.resolve(recordedTaskFile));
+  const recordedConfigRoot = path.resolve(
+    recordedTaskDirectory,
+    path.relative(configuredTaskDirectory, reportRoot),
+  );
   const configuredRelative = path.relative(
     reportRoot,
     path.resolve(reportRoot, configuredCwd ?? "."),
   );
   const recordedRelative = path.relative(
-    recordedRoot,
-    path.resolve(recordedRoot, recordedCwd ?? "."),
+    recordedConfigRoot,
+    path.resolve(recordedConfigRoot, recordedCwd ?? "."),
   );
   return configuredRelative === recordedRelative;
 }
 
-function usageForCondition(rows: readonly EvalRunResult[], condition: Condition): ConditionUsage {
+function usageForCondition(
+  rows: readonly EvalRunResult[],
+  condition: Condition,
+  rejectedProbeCalls = 0,
+): ConditionUsage {
   const conditionRows = rows.filter((row) => row.condition === condition);
   const steps = conditionRows.flatMap((row) => row.steps);
   const toolDefinitionTotals = toolDefinitionUsage(steps);
@@ -170,6 +181,7 @@ function usageForCondition(rows: readonly EvalRunResult[], condition: Condition)
     trialsWithToolCalls: toolTrials,
     toolCallRate: conditionRows.length === 0 ? null : toolTrials / conditionRows.length,
     toolCalls: conditionRows.reduce((sum, row) => sum + row.toolCallCount, 0),
+    rejectedProbeCalls,
     thoughtCountP50: median(thoughtCounts),
     thoughtCountP90: percentileNearestRank(thoughtCounts, 0.9),
     thoughtCountMaximum: thoughtCounts.length === 0 ? null : Math.max(...thoughtCounts),
@@ -193,13 +205,30 @@ function usageForCondition(rows: readonly EvalRunResult[], condition: Condition)
   };
 }
 
-function usageByCondition(rows: readonly EvalRunResult[]): Record<Condition, ConditionUsage> {
+type RejectedProbeCallsByCondition = Partial<Record<Condition, number>>;
+
+function usageByCondition(
+  rows: readonly EvalRunResult[],
+  rejectedProbeCallsByCondition: RejectedProbeCallsByCondition = {},
+): Record<Condition, ConditionUsage> {
   return {
-    "no-mcp": usageForCondition(rows, "no-mcp"),
-    baseline: usageForCondition(rows, "baseline"),
-    ultrathinking: usageForCondition(rows, "ultrathinking"),
-    "ultrathinking-revision": usageForCondition(rows, "ultrathinking-revision"),
-    "ultrathinking-second-pass": usageForCondition(rows, "ultrathinking-second-pass"),
+    "no-mcp": usageForCondition(rows, "no-mcp", rejectedProbeCallsByCondition["no-mcp"] ?? 0),
+    baseline: usageForCondition(rows, "baseline", rejectedProbeCallsByCondition["baseline"] ?? 0),
+    ultrathinking: usageForCondition(
+      rows,
+      "ultrathinking",
+      rejectedProbeCallsByCondition["ultrathinking"] ?? 0,
+    ),
+    "ultrathinking-revision": usageForCondition(
+      rows,
+      "ultrathinking-revision",
+      rejectedProbeCallsByCondition["ultrathinking-revision"] ?? 0,
+    ),
+    "ultrathinking-second-pass": usageForCondition(
+      rows,
+      "ultrathinking-second-pass",
+      rejectedProbeCallsByCondition["ultrathinking-second-pass"] ?? 0,
+    ),
   };
 }
 
@@ -414,32 +443,35 @@ function rowTokenUsage(row: EvalRunResult): RowTokenUsage | null {
   return usage;
 }
 
-export function assertAllowedNoMcpCalls(row: EvalRunResult, task: EvalTask): void {
-  if (row.condition !== "no-mcp") return;
+export function assertAllowedNoMcpCalls(row: EvalRunResult, task: EvalTask): number {
+  if (row.condition !== "no-mcp") return 0;
   const calls = row.steps.flatMap((step) => step.toolCalls);
   if (row.toolCallCount !== calls.length) {
     throw new Error("No-MCP result call count does not match its recorded tool calls.");
   }
-  if (calls.length === 0) return;
+  if (calls.length === 0) return 0;
 
   const probeSet =
     task.graderId === "debugging-diagnosis-v1" && task.graderData !== undefined
       ? debuggingProbeSetSchema.safeParse(task.graderData)
       : undefined;
-  const probeIds = new Set(
-    probeSet?.success === true ? probeSet.data.probes.map(({ id }) => id) : [],
-  );
-  const callsAreTaskProbes =
-    probeSet?.success === true &&
-    calls.every((call) => {
-      const input = runProbeInputSchema.safeParse(call.input);
-      return call.name === RUN_PROBE_TOOL_NAME && input.success && probeIds.has(input.data.probeId);
-    });
-  if (!callsAreTaskProbes) {
+  if (probeSet?.success !== true) {
     throw new Error(
       "The no-MCP Condition permits only task-owned run_probe host calls for debugging tasks.",
     );
   }
+  const probeIds = new Set(probeSet.data.probes.map(({ id }) => id));
+  let rejectedProbeCalls = 0;
+  for (const call of calls) {
+    if (call.name !== RUN_PROBE_TOOL_NAME) {
+      throw new Error(
+        "The no-MCP Condition permits only task-owned run_probe host calls for debugging tasks.",
+      );
+    }
+    const input = runProbeInputSchema.safeParse(call.input);
+    if (!input.success || !probeIds.has(input.data.probeId)) rejectedProbeCalls += 1;
+  }
+  return rejectedProbeCalls;
 }
 
 function average(values: readonly number[]): number | null {
@@ -538,6 +570,8 @@ export function easyTokenOverhead(options: {
 export function buildLunaUsageReport(options: {
   hardRows: readonly EvalRunResult[];
   easyRows: readonly EvalRunResult[];
+  hardRejectedProbeCallsByCondition?: RejectedProbeCallsByCondition;
+  easyRejectedProbeCallsByCondition?: RejectedProbeCallsByCondition;
   easyTaskIds: readonly string[];
   modelSlot: string;
   expectedRepeats: number;
@@ -565,8 +599,14 @@ export function buildLunaUsageReport(options: {
     },
   });
   return {
-    hardUsageByCondition: usageByCondition(options.hardRows),
-    easyUsageByCondition: usageByCondition(options.easyRows),
+    hardUsageByCondition: usageByCondition(
+      options.hardRows,
+      options.hardRejectedProbeCallsByCondition,
+    ),
+    easyUsageByCondition: usageByCondition(
+      options.easyRows,
+      options.easyRejectedProbeCallsByCondition,
+    ),
     easy: tokenOverhead.status === "complete" ? easy : { ...easy, status: "inconclusive" },
     easyTokenOverhead: tokenOverhead,
   };
@@ -581,6 +621,7 @@ async function loadRun(
   rows: EvalRunResult[];
   model: ChatGPTPlanSlot;
   phase: EvalRunResult["phase"];
+  rejectedProbeCallsByCondition: RejectedProbeCallsByCondition;
 }> {
   const configName = `${cohort}.run.json`;
   const configPath = path.join(directory, configName);
@@ -619,6 +660,7 @@ async function loadRun(
     !sameRunRelativeCwd(
       directory,
       config.ultrathinkingServer.cwd,
+      config.taskFile,
       actual.taskFile,
       actual.ultrathinkingServer.cwd,
     )
@@ -631,6 +673,7 @@ async function loadRun(
     "Luna result",
   );
   const byId = new Map(tasks.map((task) => [task.id, task]));
+  const rejectedProbeCallsByCondition: RejectedProbeCallsByCondition = {};
   for (const row of rows) {
     const task = byId.get(row.taskId);
     if (
@@ -650,13 +693,17 @@ async function loadRun(
         `Luna result does not match the ${cohort} run: ${row.taskId}/${row.condition}/${String(row.repeat)}`,
       );
     }
-    assertAllowedNoMcpCalls(row, task);
+    const rejectedProbeCalls = assertAllowedNoMcpCalls(row, task);
+    if (rejectedProbeCalls > 0) {
+      rejectedProbeCallsByCondition[row.condition] =
+        (rejectedProbeCallsByCondition[row.condition] ?? 0) + rejectedProbeCalls;
+    }
     row.correct =
       row.status === "completed" && row.answer !== null
         ? (await gradeTaskAnswer(task, row.answer)).correct
         : null;
   }
-  return { tasks, rows, model, phase: config.phase };
+  return { tasks, rows, model, phase: config.phase, rejectedProbeCallsByCondition };
 }
 
 async function main(directory: string): Promise<void> {
@@ -673,6 +720,8 @@ async function main(directory: string): Promise<void> {
   const usageReport = buildLunaUsageReport({
     hardRows: hard.rows,
     easyRows: easy.rows,
+    hardRejectedProbeCallsByCondition: hard.rejectedProbeCallsByCondition,
+    easyRejectedProbeCallsByCondition: easy.rejectedProbeCallsByCondition,
     easyTaskIds: easy.tasks.map((task) => task.id),
     modelSlot: easy.model.id,
     expectedRepeats: easy.model.repeats,
