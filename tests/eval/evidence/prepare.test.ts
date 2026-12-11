@@ -89,5 +89,17 @@ describe("evidence cohort preparation", () => {
       expect(promptParagraphIds).toEqual(graderData.candidateParagraphIds);
       expect(graderData.goldParagraphIds.every((id) => promptParagraphIds.includes(id))).toBe(true);
     }
+
+    const supportedHover = cohort.tasks.find(
+      (task) => task.id.includes("hover") && task.expectedAnswer === "SUPPORTED",
+    );
+    const unsupportedHover = cohort.tasks.find(
+      (task) => task.id.includes("hover") && task.expectedAnswer === "NOT_SUPPORTED",
+    );
+    expect(supportedHover?.prompt).toContain("For SUPPORTED, cite every paragraph that supports");
+    expect(unsupportedHover?.prompt).toContain(
+      "For NOT_SUPPORTED, cite paragraphs that contradict the claim or show the supplied evidence does not establish it",
+    );
+    expect(unsupportedHover?.prompt).toContain('"support":["paragraph ID", ...]');
   });
 });

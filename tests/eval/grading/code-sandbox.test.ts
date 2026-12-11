@@ -4,6 +4,7 @@ import {
   buildDockerCommand,
   gradeCodeCandidate,
   runCodeInSandbox,
+  sandboxCandidateFilename,
 } from "../../../eval/grading/code-sandbox.js";
 
 import type {
@@ -34,6 +35,11 @@ const config: CodeSandboxConfig = {
 };
 
 describe("isolated code grader", () => {
+  it("uses the same language-specific candidate filename for writing and execution", () => {
+    expect(sandboxCandidateFilename("python")).toBe("candidate.py");
+    expect(sandboxCandidateFilename("javascript")).toBe("probe.mjs");
+  });
+
   it("builds a pinned Docker command without host, project, home, credential, or network access", () => {
     const command = buildDockerCommand({
       config,
@@ -52,6 +58,7 @@ describe("isolated code grader", () => {
     expect(command.args).toContain(
       "--mount=type=bind,source=/tmp/ultrathinking-code-fixture,target=/input,readonly",
     );
+    expect(command.args).toContain("/input/candidate.py");
     expect(
       command.args.some((argument) => argument.includes("/Users/") || argument.includes("/home/")),
     ).toBe(false);

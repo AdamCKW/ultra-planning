@@ -298,9 +298,9 @@ export async function runEvaluationCommand(
       ledger,
       createModel:
         fixtures === undefined
-          ? (slot) =>
+          ? (slot, modelContext) =>
               slot.provider === "openai-chatgpt-plan" && createPlanModel !== undefined
-                ? createPlanModel(slot)
+                ? createPlanModel(slot, modelContext.onProviderRequestTools)
                 : createProviderModel(slot)
           : (slot, context) => fixtures.createFixtureModel(slot, context, config.fixtureScenario),
       onResult: async (row) => {

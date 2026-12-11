@@ -4,6 +4,11 @@ import path from "node:path";
 import { z } from "zod";
 
 import { analyzePairedComparison, computeEasyTaskCheck } from "../analysis/scoring.js";
+import {
+  RUN_PROBE_TOOL_NAME,
+  debuggingProbeSetSchema,
+  runProbeInputSchema,
+} from "../debugging/probes.js";
 import { gradeTaskAnswer } from "../grading/graders.js";
 import { parseEvaluationConfig, readEvaluationConfig, readTaskFile } from "../run/config.js";
 import { jsonValueSchema, parseJsonLines, readJsonFile } from "../shared/json.js";
@@ -12,7 +17,7 @@ import { sha256 } from "../shared/utilities.js";
 
 import type { EasyTaskCheckResult, PairedComparisonResult } from "../analysis/scoring.js";
 import type { ChatGPTPlanSlot } from "../run/config.js";
-import type { Condition, EvalRunResult, EvalTask } from "../shared/schema.js";
+import type { Condition, EvalRunResult, EvalTask, ToolDefinitionBasis } from "../shared/schema.js";
 
 const LUNA_EASY_POLICY = {
   maximumToolCallRate: 0.2,
@@ -40,9 +45,14 @@ export interface ConditionUsage {
   thoughtCountP50: number | null;
   thoughtCountP90: number | null;
   thoughtCountMaximum: number | null;
-  isErrorResults: number;
-  toolDefinitionTokens: number;
+  isErrorResults: number | null;
+  trialsWithUnknownIsErrorCount: number;
+  toolDefinitionTokens: number | null;
+  toolDefinitionTokensByBasis: Record<ToolDefinitionBasis, number | null>;
+  toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number>;
+  requestsWithUnknownToolDefinitionBasis: number;
   requestsWithToolDefinitions: number;
+  requestsWithUnknownToolDefinitions: number;
   requestsLogged: number;
   inputTokens: number;
   requestsWithInputTokens: number;
@@ -67,9 +77,92 @@ function percentileNearestRank(values: readonly number[], percentile: number): n
   return ordered[Math.ceil(percentile * ordered.length) - 1] ?? null;
 }
 
+function totalWhenKnown(values: readonly (number | null)[]): number | null {
+  return values.some((value) => value === null)
+    ? null
+    : values.reduce<number>((total, value) => total + (value ?? 0), 0);
+}
+
+const TOOL_DEFINITION_BASES = [
+  "provider-request",
+  "mcp-catalog",
+  "runner-input",
+  "unavailable",
+] as const satisfies readonly ToolDefinitionBasis[];
+
+function toolDefinitionUsage(steps: readonly EvalRunResult["steps"][number][]): {
+  toolDefinitionTokens: number | null;
+  toolDefinitionTokensByBasis: Record<ToolDefinitionBasis, number | null>;
+  toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number>;
+  requestsWithUnknownToolDefinitionBasis: number;
+} {
+  const toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number> = {
+    "provider-request": 0,
+    "mcp-catalog": 0,
+    "runner-input": 0,
+    unavailable: 0,
+  };
+  const toolDefinitionTokensByBasis: Record<ToolDefinitionBasis, number | null> = {
+    "provider-request": 0,
+    "mcp-catalog": 0,
+    "runner-input": 0,
+    unavailable: 0,
+  };
+  for (const basis of TOOL_DEFINITION_BASES) {
+    const basisSteps = steps.filter((step) => step.toolDefinitionBasis === basis);
+    toolDefinitionRequestsByBasis[basis] = basisSteps.length;
+    toolDefinitionTokensByBasis[basis] =
+      basisSteps.length === 0
+        ? 0
+        : totalWhenKnown(basisSteps.map((step) => step.toolDefinitionTokens));
+  }
+  const hasSingleKnownBasis =
+    new Set(steps.map((step) => step.toolDefinitionBasis).filter((basis) => basis !== null)).size <=
+    1;
+  return {
+    toolDefinitionTokens:
+      hasSingleKnownBasis && steps.every((step) => step.toolDefinitionBasis !== null)
+        ? totalWhenKnown(steps.map((step) => step.toolDefinitionTokens))
+        : null,
+    toolDefinitionTokensByBasis,
+    toolDefinitionRequestsByBasis,
+    requestsWithUnknownToolDefinitionBasis: steps.filter(
+      (step) => step.toolDefinitionBasis === null,
+    ).length,
+  };
+}
+
+export function sameRunRelativeCwd(
+  reportDirectory: string,
+  configuredCwd: string | undefined,
+  recordedTaskFile: string,
+  recordedCwd: string | undefined,
+): boolean {
+  if (
+    configuredCwd !== undefined &&
+    recordedCwd !== undefined &&
+    path.isAbsolute(configuredCwd) &&
+    path.isAbsolute(recordedCwd)
+  ) {
+    return path.resolve(configuredCwd) === path.resolve(recordedCwd);
+  }
+  const reportRoot = path.resolve(reportDirectory);
+  const recordedRoot = path.dirname(path.resolve(recordedTaskFile));
+  const configuredRelative = path.relative(
+    reportRoot,
+    path.resolve(reportRoot, configuredCwd ?? "."),
+  );
+  const recordedRelative = path.relative(
+    recordedRoot,
+    path.resolve(recordedRoot, recordedCwd ?? "."),
+  );
+  return configuredRelative === recordedRelative;
+}
+
 function usageForCondition(rows: readonly EvalRunResult[], condition: Condition): ConditionUsage {
   const conditionRows = rows.filter((row) => row.condition === condition);
   const steps = conditionRows.flatMap((row) => row.steps);
+  const toolDefinitionTotals = toolDefinitionUsage(steps);
   const toolTrials = conditionRows.filter((row) => row.toolCallCount > 0).length;
   const thoughtCounts = conditionRows.map((row) => row.thoughtCount);
   return {
@@ -80,9 +173,18 @@ function usageForCondition(rows: readonly EvalRunResult[], condition: Condition)
     thoughtCountP50: median(thoughtCounts),
     thoughtCountP90: percentileNearestRank(thoughtCounts, 0.9),
     thoughtCountMaximum: thoughtCounts.length === 0 ? null : Math.max(...thoughtCounts),
-    isErrorResults: conditionRows.reduce((sum, row) => sum + row.isErrorCount, 0),
-    toolDefinitionTokens: conditionRows.reduce((sum, row) => sum + row.toolDefinitionTokens, 0),
-    requestsWithToolDefinitions: steps.filter((step) => step.toolDefinitionTokens > 0).length,
+    isErrorResults: totalWhenKnown(conditionRows.map((row) => row.isErrorCount)),
+    trialsWithUnknownIsErrorCount: conditionRows.filter((row) => row.isErrorCount === null).length,
+    toolDefinitionTokens: toolDefinitionTotals.toolDefinitionTokens,
+    toolDefinitionTokensByBasis: toolDefinitionTotals.toolDefinitionTokensByBasis,
+    toolDefinitionRequestsByBasis: toolDefinitionTotals.toolDefinitionRequestsByBasis,
+    requestsWithUnknownToolDefinitionBasis:
+      toolDefinitionTotals.requestsWithUnknownToolDefinitionBasis,
+    requestsWithToolDefinitions: steps.filter(
+      (step) => step.toolDefinitionTokens !== null && step.toolDefinitionTokens > 0,
+    ).length,
+    requestsWithUnknownToolDefinitions: steps.filter((step) => step.toolDefinitionTokens === null)
+      .length,
     requestsLogged: steps.length,
     inputTokens: steps.reduce((sum, step) => sum + (step.usage.inputTokens ?? 0), 0),
     requestsWithInputTokens: steps.filter((step) => step.usage.inputTokens !== null).length,
@@ -312,6 +414,34 @@ function rowTokenUsage(row: EvalRunResult): RowTokenUsage | null {
   return usage;
 }
 
+export function assertAllowedNoMcpCalls(row: EvalRunResult, task: EvalTask): void {
+  if (row.condition !== "no-mcp") return;
+  const calls = row.steps.flatMap((step) => step.toolCalls);
+  if (row.toolCallCount !== calls.length) {
+    throw new Error("No-MCP result call count does not match its recorded tool calls.");
+  }
+  if (calls.length === 0) return;
+
+  const probeSet =
+    task.graderId === "debugging-diagnosis-v1" && task.graderData !== undefined
+      ? debuggingProbeSetSchema.safeParse(task.graderData)
+      : undefined;
+  const probeIds = new Set(
+    probeSet?.success === true ? probeSet.data.probes.map(({ id }) => id) : [],
+  );
+  const callsAreTaskProbes =
+    probeSet?.success === true &&
+    calls.every((call) => {
+      const input = runProbeInputSchema.safeParse(call.input);
+      return call.name === RUN_PROBE_TOOL_NAME && input.success && probeIds.has(input.data.probeId);
+    });
+  if (!callsAreTaskProbes) {
+    throw new Error(
+      "The no-MCP Condition permits only task-owned run_probe host calls for debugging tasks.",
+    );
+  }
+}
+
 function average(values: readonly number[]): number | null {
   return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length;
 }
@@ -486,8 +616,12 @@ async function loadRun(
     config.ultrathinkingServer.command !== actual.ultrathinkingServer.command ||
     JSON.stringify(config.ultrathinkingServer.args) !==
       JSON.stringify(actual.ultrathinkingServer.args) ||
-    path.resolve(directory, config.ultrathinkingServer.cwd ?? ".") !==
-      actual.ultrathinkingServer.cwd
+    !sameRunRelativeCwd(
+      directory,
+      config.ultrathinkingServer.cwd,
+      actual.taskFile,
+      actual.ultrathinkingServer.cwd,
+    )
   ) {
     throw new Error(`Luna run settings differ from ${configName}.`);
   }
@@ -510,13 +644,13 @@ async function loadRun(
       !config.conditions.includes(row.condition) ||
       model.id !== row.modelSlot ||
       model.model !== row.model ||
-      model.provider !== row.provider ||
-      (row.condition === "no-mcp" && row.toolCallCount !== 0)
+      model.provider !== row.provider
     ) {
       throw new Error(
         `Luna result does not match the ${cohort} run: ${row.taskId}/${row.condition}/${String(row.repeat)}`,
       );
     }
+    assertAllowedNoMcpCalls(row, task);
     row.correct =
       row.status === "completed" && row.answer !== null
         ? (await gradeTaskAnswer(task, row.answer)).correct

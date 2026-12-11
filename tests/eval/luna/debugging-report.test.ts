@@ -1,7 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDebuggingInvestigationReport,
+  readRecoveryMetadata,
   renderDebuggingInvestigationMarkdown,
 } from "../../../eval/luna/debugging-report.js";
 import { runRow } from "../support/records.js";
@@ -116,7 +121,7 @@ function rowsFor(
 }
 
 describe("debugging Investigation report", () => {
-  it("reports arm accuracy, actual Investigation calls, MCP errors, tokens, and paired comparisons", () => {
+  it("reports Condition accuracy, actual Investigation calls, MCP errors, tokens, and comparisons", () => {
     const noMcpRows = rowsFor(
       "no-mcp",
       [
@@ -199,8 +204,13 @@ describe("debugging Investigation report", () => {
       pairedTasks: 2,
       meanDifference: -0.25,
     });
-    expect(report.gainDecision).toMatchObject({ decision: "inconclusive" });
+    expect(report.exploratoryInterpretation).toMatchObject({ decision: "inconclusive" });
     expect(report.completeness).toMatchObject({ trialsComplete: true, tokenUsageComplete: true });
+    const markdown = renderDebuggingInvestigationMarkdown(report);
+    expect(markdown).toContain("This synthetic no-MCP comparison is exploratory under ADR 0002");
+    expect(markdown).toContain("does not support a product claim");
+    expect(markdown).toContain("## Results by Condition");
+    expect(markdown).not.toMatch(/\barm\b/i);
   });
 
   it("keeps missing trials and incomplete token usage visible", () => {
@@ -261,7 +271,7 @@ describe("debugging Investigation report", () => {
       pairedTasks: 1,
       missingRuns: 1,
     });
-    expect(report.gainDecision.decision).toBe("inconclusive");
+    expect(report.exploratoryInterpretation.decision).toBe("inconclusive");
     expect(report.completeness).toMatchObject({ trialsComplete: false, tokenUsageComplete: false });
   });
 
@@ -337,9 +347,79 @@ describe("debugging Investigation report", () => {
     expect(renderDebuggingInvestigationMarkdown(report)).toContain(
       "Failed attempts without persisted rows: 2; token usage unknown for 2.",
     );
+    expect(renderDebuggingInvestigationMarkdown(report)).toContain(
+      "Recovery metadata file: provided.",
+    );
   });
 
-  it("calls a gain only when the fully-used task-paired interval is above zero", () => {
+  it("accepts an omitted recovery file, reports its absence, and rejects invalid files", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "debugging-recovery-"));
+    const recoveryPath = path.join(directory, "recovery.json");
+    try {
+      await expect(readRecoveryMetadata(recoveryPath)).resolves.toEqual({
+        provided: false,
+        attempts: [],
+      });
+      const report = buildDebuggingInvestigationReport({
+        tasks,
+        noMcpRows: rowsFor(
+          "no-mcp",
+          [
+            [true, true],
+            [true, true],
+          ],
+          [
+            [false, false],
+            [false, false],
+          ],
+        ),
+        availableRows: rowsFor(
+          "ultrathinking",
+          [
+            [true, true],
+            [true, true],
+          ],
+          [
+            [false, false],
+            [false, false],
+          ],
+        ),
+        promptedRows: rowsFor(
+          "ultrathinking",
+          [
+            [true, true],
+            [true, true],
+          ],
+          [
+            [true, true],
+            [true, true],
+          ],
+          {},
+          true,
+        ),
+        modelSlot: "gpt-6-luna-none",
+        expectedRepeats: 2,
+      });
+      expect(report.recovery.metadataProvided).toBe(false);
+      expect(renderDebuggingInvestigationMarkdown(report)).toContain(
+        "Recovery metadata file: not provided.",
+      );
+
+      await writeFile(recoveryPath, "not json");
+      await expect(readRecoveryMetadata(recoveryPath)).rejects.toThrow();
+      await writeFile(recoveryPath, JSON.stringify({ attempts: [{ runId: "invalid" }] }));
+      await expect(readRecoveryMetadata(recoveryPath)).rejects.toThrow();
+      await writeFile(recoveryPath, JSON.stringify({ version: 1, attempts: [] }));
+      await expect(readRecoveryMetadata(recoveryPath)).resolves.toEqual({
+        provided: true,
+        attempts: [],
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("labels an exploratory positive signal only when the fully-used paired interval is above zero", () => {
     const noMcpRows = rowsFor(
       "no-mcp",
       [
@@ -391,6 +471,10 @@ describe("debugging Investigation report", () => {
       meanDifference: 1,
       confidenceInterval95: { lower: 1, upper: 1 },
     });
-    expect(report.gainDecision).toMatchObject({ decision: "gain", pairedTasks: 2 });
+    expect(report.comparisonScope).toBe("exploratory-synthetic-no-mcp");
+    expect(report.exploratoryInterpretation).toMatchObject({
+      decision: "positive-signal",
+      pairedTasks: 2,
+    });
   });
 });

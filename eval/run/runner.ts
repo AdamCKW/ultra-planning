@@ -54,6 +54,7 @@ export interface ModelContext {
   condition: Condition;
   task: EvalTask;
   repeat: number;
+  onProviderRequestTools?: (definitions: readonly JsonValue[]) => void;
 }
 
 export type ModelFactory = (slot: ModelSlot, context: ModelContext) => LanguageModel;
@@ -115,13 +116,21 @@ interface FormattedError {
 }
 
 interface ToolDefinitionTelemetry {
-  tokens: number;
-  sha256: string;
+  tokens: number | null;
+  sha256: string | null;
+  basis: "provider-request" | "mcp-catalog" | "runner-input" | "unavailable";
 }
 
 const EMPTY_TOOL_DEFINITION_TELEMETRY: ToolDefinitionTelemetry = {
   tokens: 0,
   sha256: sha256("[]"),
+  basis: "runner-input",
+};
+
+const UNAVAILABLE_TOOL_DEFINITION_TELEMETRY: ToolDefinitionTelemetry = {
+  tokens: null,
+  sha256: null,
+  basis: "unavailable",
 };
 
 async function listAllToolDefinitions(client: MCPClient): Promise<ListToolsResult> {
@@ -189,12 +198,44 @@ function estimateInputTokens(
   return serializedBytes + REQUEST_FRAMING_TOKEN_ALLOWANCE;
 }
 
-function toolDefinitionTelemetry(definitions: JsonValue): ToolDefinitionTelemetry {
+function toolDefinitionTelemetry(
+  definitions: readonly JsonValue[],
+  basis: ToolDefinitionTelemetry["basis"],
+): ToolDefinitionTelemetry {
   const serialized = JSON.stringify(definitions);
   return {
-    tokens: Array.isArray(definitions) && definitions.length === 0 ? 0 : countTokens(serialized),
+    tokens: definitions.length === 0 ? 0 : countTokens(serialized),
     sha256: sha256(serialized),
+    basis,
   };
+}
+
+function providerToolDefinitions(requestBody: JsonValue): JsonValue[] | undefined {
+  let parsedRequestBody = requestBody;
+  if (typeof parsedRequestBody === "string") {
+    try {
+      parsedRequestBody = jsonValueSchema.parse(JSON.parse(parsedRequestBody));
+    } catch {
+      return undefined;
+    }
+  }
+  if (
+    parsedRequestBody === null ||
+    typeof parsedRequestBody !== "object" ||
+    Array.isArray(parsedRequestBody)
+  ) {
+    return undefined;
+  }
+  const tools = parsedRequestBody["tools"];
+  if (!Array.isArray(tools)) return undefined;
+  const parsed = jsonValueSchema.safeParse(tools);
+  return parsed.success && Array.isArray(parsed.data) ? parsed.data : undefined;
+}
+
+function totalWhenKnown(values: readonly (number | null)[]): number | null {
+  return values.some((value) => value === null)
+    ? null
+    : values.reduce<number>((total, value) => total + (value ?? 0), 0);
 }
 
 function estimateRequestCostUsd(inputTokens: number, slot: ApiModelSlot): number {
@@ -537,10 +578,21 @@ async function runTaskCondition(options: {
   repeat: number;
   model: LanguageModel;
   ledger: BudgetLedger;
+  providerRequestTelemetryQueue: ToolDefinitionTelemetry[];
   codeExecutor?: CodeExecutor;
 }): Promise<EvalRunResult> {
   type McpToolSet = Awaited<ReturnType<MCPClient["tools"]>>;
-  const { config, task, slot, condition, repeat, model, ledger, codeExecutor } = options;
+  const {
+    config,
+    task,
+    slot,
+    condition,
+    repeat,
+    model,
+    ledger,
+    providerRequestTelemetryQueue,
+    codeExecutor,
+  } = options;
   const startedAt = Date.now();
   const reservationByStep = new Map<number, ReservationRecord>();
   const definitionTelemetryByStep = new Map<number, ToolDefinitionTelemetry>();
@@ -574,6 +626,7 @@ async function runTaskCondition(options: {
   const generateTurn =
     slot.provider === "openai-chatgpt-plan" ? generateChatGPTPlanTurn : generateText;
   const generationOptions = {
+    include: { requestBody: true },
     model,
     instructions: config.systemPrompt,
     maxRetries: 0,
@@ -602,10 +655,10 @@ async function runTaskCondition(options: {
   function stepAccounting(
     stepOffset: number,
     toolDescriptions: JsonValue,
-    toolDefinitions: JsonValue,
+    toolDefinitions: readonly JsonValue[],
     reserveFinalAnswer = false,
   ): Pick<Parameters<typeof generateText>[0], "prepareStep" | "onStepEnd"> {
-    const availableDefinitions = toolDefinitionTelemetry(toolDefinitions);
+    const catalogDefinitions = toolDefinitionTelemetry(toolDefinitions, "mcp-catalog");
     return {
       prepareStep: async ({ stepNumber, messages }) => {
         assertBudgetSettled();
@@ -613,9 +666,16 @@ async function runTaskCondition(options: {
         const stepSettings = finalStep ? { toolChoice: "none" as const, activeTools: [] } : {};
         const globalStep = stepOffset + stepNumber;
         activeStepNumber = globalStep;
+        const stepDefinitions = finalStep ? [] : toolDefinitions;
         definitionTelemetryByStep.set(
           globalStep,
-          finalStep ? EMPTY_TOOL_DEFINITION_TELEMETRY : availableDefinitions,
+          finalStep
+            ? EMPTY_TOOL_DEFINITION_TELEMETRY
+            : slot.provider === "fixture" && stepDefinitions.length > 0
+              ? catalogDefinitions
+              : stepDefinitions.length === 0
+                ? EMPTY_TOOL_DEFINITION_TELEMETRY
+                : UNAVAILABLE_TOOL_DEFINITION_TELEMETRY,
         );
         if (slot.provider === "openai-chatgpt-plan") return stepSettings;
         const requestId = [
@@ -653,8 +713,17 @@ async function runTaskCondition(options: {
           0,
         );
         const stepIsErrorCount = isErrorCountsByStep.get(globalStep) ?? 0;
+        const requestBody = jsonValueSchema.safeParse(step.request.body);
+        const requestDefinitions = requestBody.success
+          ? providerToolDefinitions(requestBody.data)
+          : undefined;
+        const capturedRequestTelemetry = providerRequestTelemetryQueue.shift();
         const definitionTelemetry =
-          definitionTelemetryByStep.get(globalStep) ?? EMPTY_TOOL_DEFINITION_TELEMETRY;
+          requestDefinitions !== undefined
+            ? toolDefinitionTelemetry(requestDefinitions, "provider-request")
+            : (capturedRequestTelemetry ??
+              definitionTelemetryByStep.get(globalStep) ??
+              UNAVAILABLE_TOOL_DEFINITION_TELEMETRY);
         calls.push(...stepCalls);
         markedNudgeCount += stepNudges;
         stepRecords.push({
@@ -663,6 +732,7 @@ async function runTaskCondition(options: {
           toolCalls: stepCalls,
           toolDefinitionTokens: definitionTelemetry.tokens,
           toolDefinitionsSha256: definitionTelemetry.sha256,
+          toolDefinitionBasis: definitionTelemetry.basis,
           isErrorCount: stepIsErrorCount,
           usage,
           estimatedCostUsd: reservation?.estimatedCostUsd ?? 0,
@@ -864,19 +934,18 @@ async function runTaskCondition(options: {
     finalGrade,
     config.codeSandbox,
   );
-  const toolDefinitionTokens = stepRecords.reduce(
-    (sum, step) => sum + step.toolDefinitionTokens,
-    0,
-  );
-  const isErrorCount = stepRecords.reduce((sum, step) => sum + step.isErrorCount, 0);
-  const toolDefinitionsSha256 = sha256(
-    JSON.stringify(
-      stepRecords.map(({ stepNumber, toolDefinitionsSha256: stepSha256 }) => ({
-        stepNumber,
-        toolDefinitionsSha256: stepSha256,
-      })),
-    ),
-  );
+  const toolDefinitionTokens = totalWhenKnown(stepRecords.map((step) => step.toolDefinitionTokens));
+  const isErrorCount = totalWhenKnown(stepRecords.map((step) => step.isErrorCount));
+  const toolDefinitionsSha256 = stepRecords.some((step) => step.toolDefinitionsSha256 === null)
+    ? null
+    : sha256(
+        JSON.stringify(
+          stepRecords.map(({ stepNumber, toolDefinitionsSha256: stepSha256 }) => ({
+            stepNumber,
+            toolDefinitionsSha256: stepSha256,
+          })),
+        ),
+      );
 
   return {
     ...rowIdentity(config, slot, task, condition, repeat),
@@ -946,7 +1015,17 @@ export async function runEvaluation(options: RunEvaluationOptions): Promise<RunE
   if (options.blockedTaskId !== undefined) blockedTaskIds.add(options.blockedTaskId);
 
   for (const { slot, task, repeat, condition, identity } of schedule.slice(rows.length)) {
-    const modelContext: ModelContext = { condition, task, repeat };
+    const providerRequestTelemetryQueue: ToolDefinitionTelemetry[] = [];
+    const modelContext: ModelContext = {
+      condition,
+      task,
+      repeat,
+      onProviderRequestTools: (definitions) => {
+        providerRequestTelemetryQueue.push(
+          toolDefinitionTelemetry(definitions, "provider-request"),
+        );
+      },
+    };
     let row: EvalRunResult;
     try {
       if (blockedTaskIds.has(task.id)) {
@@ -965,6 +1044,7 @@ export async function runEvaluation(options: RunEvaluationOptions): Promise<RunE
         repeat,
         model,
         ledger,
+        providerRequestTelemetryQueue,
         ...(codeExecutor !== undefined && { codeExecutor }),
       });
     } catch (error) {

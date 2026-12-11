@@ -111,6 +111,10 @@ describe("evaluation task runner", () => {
       expectedDefinitionTokens,
       expectedDefinitionTokens,
     ]);
+    expect(row.steps.map(({ toolDefinitionBasis }) => toolDefinitionBasis)).toEqual([
+      "mcp-catalog",
+      "mcp-catalog",
+    ]);
     expect(row.steps.map(({ toolDefinitionsSha256 }) => toolDefinitionsSha256)).toEqual([
       expectedDefinitionSha256,
       expectedDefinitionSha256,

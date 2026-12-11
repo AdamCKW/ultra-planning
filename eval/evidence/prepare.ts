@@ -259,7 +259,7 @@ function makeHoverTask(
     prompt: [
       `Verify this claim using only the supplied paragraphs: ${row.claim}`,
       'Return only JSON with the shape {"label":"SUPPORTED or NOT_SUPPORTED","support":["paragraph ID", ...]}.',
-      "Use the correct label and cite every paragraph ID that supports the claim.",
+      "For SUPPORTED, cite every paragraph that supports the claim. For NOT_SUPPORTED, cite paragraphs that contradict the claim or show the supplied evidence does not establish it.",
       renderParagraphs(withIds),
     ].join("\n\n"),
   };

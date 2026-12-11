@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { gradeTaskAnswer } from "../grading/graders.js";
 import { readTaskFile } from "../run/config.js";
-import { EASY_CONDITIONS, evalTaskSchema } from "../shared/schema.js";
+import { EASY_CONDITIONS, SCORED_CONDITIONS, evalTaskSchema } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
 
 import { buildConstraintTasks, CONSTRAINT_SEED } from "./constraints.js";
@@ -23,13 +23,18 @@ const debuggingCodeSandbox = {
     "node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f",
 };
 
-function runConfig(cohort: "hard" | "easy" | "prompted"): EvaluationConfig {
+export function createLunaRunConfig(cohort: "hard" | "easy" | "prompted"): EvaluationConfig {
   return {
     version: 1,
     runId: `luna-planning-v2-${cohort}`,
     phase: cohort === "hard" ? "scored" : cohort === "easy" ? "easy" : "hint",
     systemPrompt: cohort === "prompted" ? promptedSystemPrompt : systemPrompt,
-    conditions: cohort === "prompted" ? ["ultrathinking"] : [...EASY_CONDITIONS],
+    conditions:
+      cohort === "prompted"
+        ? ["ultrathinking"]
+        : cohort === "hard"
+          ? [...SCORED_CONDITIONS]
+          : [...EASY_CONDITIONS],
     models: [
       {
         id: "gpt-6-luna-none",
@@ -115,7 +120,7 @@ async function main(outputDirectory: string): Promise<void> {
 
   let scoredTrials = 0;
   for (const cohort of ["hard", "easy", "prompted"] as const) {
-    const config = runConfig(cohort);
+    const config = createLunaRunConfig(cohort);
     const cohortTasks = cohorts[cohort];
     if (cohort !== "prompted") {
       scoredTrials +=

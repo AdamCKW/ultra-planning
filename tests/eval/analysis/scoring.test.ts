@@ -197,6 +197,7 @@ describe("frozen paired evaluation scoring", () => {
             toolCalls: [],
             toolDefinitionTokens: 0,
             toolDefinitionsSha256: emptyToolDefinitionsSha256,
+            toolDefinitionBasis: "runner-input",
             isErrorCount: 0,
             usage: {
               inputTokens: 100,
@@ -221,6 +222,7 @@ describe("frozen paired evaluation scoring", () => {
             toolCalls: [],
             toolDefinitionTokens: 0,
             toolDefinitionsSha256: emptyToolDefinitionsSha256,
+            toolDefinitionBasis: "runner-input",
             isErrorCount: 0,
             usage: {
               inputTokens: 120,
@@ -270,6 +272,7 @@ describe("frozen paired evaluation scoring", () => {
       toolCalls: [],
       toolDefinitionTokens: 0,
       toolDefinitionsSha256: emptyToolDefinitionsSha256,
+      toolDefinitionBasis: "runner-input" as const,
       isErrorCount: 0,
       usage: {
         inputTokens: 100,

@@ -84,6 +84,7 @@ export function runRow(overrides: Partial<EvalRunResult> = {}): EvalRunResult {
         toolCalls: [],
         toolDefinitionTokens: 0,
         toolDefinitionsSha256: emptyToolDefinitionsSha256,
+        toolDefinitionBasis: "runner-input",
         isErrorCount: 0,
         usage: {
           inputTokens: 100,

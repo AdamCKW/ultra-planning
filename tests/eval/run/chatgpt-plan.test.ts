@@ -1,9 +1,11 @@
+import { countTokens } from "gpt-tokenizer";
 import { expect, it } from "vite-plus/test";
 
 import { openChatGPTPlan } from "../../../eval/run/providers.js";
 import { runEvaluation } from "../../../eval/run/runner.js";
 import { MemoryBudgetLedger } from "../../../eval/run/spend.js";
 import { jsonValueSchema } from "../../../eval/shared/json.js";
+import { sha256 } from "../../../eval/shared/utilities.js";
 import { evaluationConfig } from "../support/records.js";
 
 import type { ChatGPTPlanSlot } from "../../../eval/run/config.js";
@@ -86,10 +88,16 @@ it("uses the discovered Luna slug to stream tools and one grounded revision on t
     config: evaluationConfig({ conditions: ["ultrathinking-revision"], models: [slot] }),
     tasks: [task],
     ledger: MemoryBudgetLedger.create(1),
-    createModel: () => createModel(slot),
+    createModel: (modelSlot, context) => {
+      if (modelSlot.provider !== "openai-chatgpt-plan") {
+        throw new Error("Expected the ChatGPT plan model slot.");
+      }
+      return createModel(modelSlot, context.onProviderRequestTools);
+    },
   });
 
-  expect(result.rows[0]).toMatchObject({
+  const row = result.rows[0];
+  expect(row).toMatchObject({
     status: "completed",
     answer: "18",
     revision: { initialAnswer: "13", outcome: "accepted" },
@@ -111,6 +119,21 @@ it("uses the discovered Luna slug to stream tools and one grounded revision on t
   expect(requests[0]).toHaveProperty("tools", [
     expect.objectContaining({ type: "namespace", name: "local_tools" }),
   ]);
+  const firstRequest = requests[0];
+  if (
+    firstRequest === undefined ||
+    firstRequest === null ||
+    typeof firstRequest !== "object" ||
+    Array.isArray(firstRequest)
+  ) {
+    throw new Error("Expected the first provider request object.");
+  }
+  const providerTools = firstRequest["tools"];
+  expect(row?.steps[0]).toMatchObject({
+    toolDefinitionBasis: "provider-request",
+    toolDefinitionTokens: countTokens(JSON.stringify(providerTools)),
+    toolDefinitionsSha256: sha256(JSON.stringify(providerTools)),
+  });
   expect(requests[1]).toHaveProperty(
     "input",
     expect.arrayContaining([

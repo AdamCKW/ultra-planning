@@ -42,7 +42,8 @@ export interface DebuggingArmReport {
   };
   mcp: {
     calls: number;
-    isErrorResults: number;
+    isErrorResults: number | null;
+    rowsWithUnknownIsErrorCount: number;
     isErrorRate: number | null;
   };
   tokens: {
@@ -82,6 +83,7 @@ export interface DebuggingRecoveryAttempt {
 
 export interface DebuggingInvestigationReport {
   version: 1;
+  comparisonScope: "exploratory-synthetic-no-mcp";
   modelSlot: string;
   taskCount: number;
   repeatsPerCondition: number;
@@ -96,13 +98,14 @@ export interface DebuggingInvestigationReport {
     promptedUsedVsNoMcp: DebuggingPairedComparison | null;
   };
   recovery: {
+    metadataProvided: boolean;
     attempts: DebuggingRecoveryAttempt[];
     failedTrialsWithoutRows: number;
     trialsWithUnknownUsage: number;
   };
-  gainDecision: {
+  exploratoryInterpretation: {
     comparison: "promptedUsedVsNoMcp";
-    decision: "gain" | "harm" | "inconclusive";
+    decision: "positive-signal" | "negative-signal" | "inconclusive";
     pairedTasks: number;
     confidenceInterval95: { lower: number; upper: number } | null;
     criterion: string;
@@ -122,6 +125,7 @@ interface BuildDebuggingInvestigationReportOptions {
   modelSlot: string;
   expectedRepeats: number;
   recoveryAttempts?: readonly DebuggingRecoveryAttempt[];
+  recoveryMetadataProvided?: boolean;
 }
 
 const runManifestSchema = z.object({
@@ -143,6 +147,22 @@ const recoverySchema = z.object({
   version: z.literal(1),
   attempts: z.array(recoveryAttemptSchema),
 });
+
+export async function readRecoveryMetadata(
+  recoveryPath: string,
+): Promise<{ provided: boolean; attempts: DebuggingRecoveryAttempt[] }> {
+  let recoveryContent: string;
+  try {
+    recoveryContent = await readFile(recoveryPath, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return { provided: false, attempts: [] };
+    }
+    throw error;
+  }
+  const recovery = recoverySchema.parse(JSON.parse(recoveryContent));
+  return { provided: true, attempts: recovery.attempts };
+}
 
 const STANDARD_SYSTEM_PROMPT =
   "Solve the task and give a concise answer. Use tools only when useful.";
@@ -269,7 +289,11 @@ function summarizeArm(
   const gradedTrials = correctTrials + incorrectTrials;
   const allCalls = rows.flatMap(callsIn);
   const mcpCalls = allCalls.filter((call) => call.name !== RUN_PROBE_TOOL_NAME).length;
-  const isErrorResults = rows.reduce((total, row) => total + row.isErrorCount, 0);
+  const rowsWithUnknownIsErrorCount = rows.filter((row) => row.isErrorCount === null).length;
+  const isErrorResults =
+    rowsWithUnknownIsErrorCount > 0
+      ? null
+      : rows.reduce((total, row) => total + (row.isErrorCount ?? 0), 0);
   const trialCalls = uniqueRows.map(callsIn);
   const trialsWithCall = trialCalls.filter((calls) =>
     calls.some((call) => call.name === "investigation"),
@@ -297,7 +321,8 @@ function summarizeArm(
     mcp: {
       calls: mcpCalls,
       isErrorResults,
-      isErrorRate: mcpCalls === 0 ? null : isErrorResults / mcpCalls,
+      rowsWithUnknownIsErrorCount,
+      isErrorRate: mcpCalls === 0 || isErrorResults === null ? null : isErrorResults / mcpCalls,
     },
     tokens: usageForRows(rows),
   };
@@ -367,11 +392,11 @@ function fullyUsedTaskIds(
   );
 }
 
-function makeGainDecision(
+function makeExploratoryInterpretation(
   comparison: DebuggingPairedComparison | null,
-): DebuggingInvestigationReport["gainDecision"] {
+): DebuggingInvestigationReport["exploratoryInterpretation"] {
   const criterion =
-    "Gain requires a complete task-paired 95% interval above zero for prompted trials that called investigation in both repeats.";
+    "A positive signal requires a complete task-paired 95% interval above zero for prompted trials that called Investigation in both repeats.";
   if (
     comparison === null ||
     comparison.pairedTasks < 2 ||
@@ -388,29 +413,29 @@ function makeGainDecision(
       confidenceInterval95: comparison?.confidenceInterval95 ?? null,
       criterion,
       explanation:
-        "The prompted trials with an Investigation call in both repeats do not provide a complete paired interval.",
+        "The prompted trials with an Investigation call in both repeats do not provide a complete paired interval for this exploratory comparison.",
     };
   }
   if (comparison.confidenceInterval95.lower > 0) {
     return {
       comparison: "promptedUsedVsNoMcp",
-      decision: "gain",
+      decision: "positive-signal",
       pairedTasks: comparison.pairedTasks,
       confidenceInterval95: comparison.confidenceInterval95,
       criterion,
       explanation:
-        "The task-paired 95% interval is above zero for tasks with Investigation calls in both repeats.",
+        "The exploratory task-paired 95% interval is above zero for tasks with Investigation calls in both repeats.",
     };
   }
   if (comparison.confidenceInterval95.upper < 0) {
     return {
       comparison: "promptedUsedVsNoMcp",
-      decision: "harm",
+      decision: "negative-signal",
       pairedTasks: comparison.pairedTasks,
       confidenceInterval95: comparison.confidenceInterval95,
       criterion,
       explanation:
-        "The task-paired 95% interval is below zero for tasks with Investigation calls in both repeats.",
+        "The exploratory task-paired 95% interval is below zero for tasks with Investigation calls in both repeats.",
     };
   }
   return {
@@ -420,7 +445,7 @@ function makeGainDecision(
     confidenceInterval95: comparison.confidenceInterval95,
     criterion,
     explanation:
-      "The task-paired 95% interval includes zero, so it does not show a clear gain or harm.",
+      "The exploratory task-paired 95% interval includes zero, so it does not show a clear positive or negative signal.",
   };
 }
 
@@ -431,8 +456,10 @@ export function buildDebuggingInvestigationReport({
   promptedRows,
   modelSlot,
   expectedRepeats,
-  recoveryAttempts = [],
+  recoveryAttempts,
+  recoveryMetadataProvided,
 }: BuildDebuggingInvestigationReportOptions): DebuggingInvestigationReport {
+  const attempts = recoveryAttempts ?? [];
   if (tasks.length === 0) throw new Error("Debugging report requires frozen task rows.");
   if (!Number.isSafeInteger(expectedRepeats) || expectedRepeats < 1) {
     throw new Error("expectedRepeats must be a positive integer.");
@@ -454,7 +481,7 @@ export function buildDebuggingInvestigationReport({
   const availableRunId = assertOneRun(availableRows, "available");
   const promptedRunId = assertOneRun(promptedRows, "prompted");
   const allowedRunIds = new Set([availableRunId, promptedRunId].filter((id) => id !== null));
-  for (const attempt of recoveryAttempts) {
+  for (const attempt of attempts) {
     if (
       !allowedRunIds.has(attempt.runId) ||
       !Number.isSafeInteger(attempt.failedTrialsWithoutRows) ||
@@ -511,7 +538,7 @@ export function buildDebuggingInvestigationReport({
     usedTaskIds.length === 0
       ? null
       : compareRows(noMcpRows, promptedRows, usedTaskIds, modelSlot, expectedRepeats);
-  const unknownUsageTrials = recoveryAttempts.reduce(
+  const unknownUsageTrials = attempts.reduce(
     (total, attempt) => total + attempt.failedTrialsWithoutRows,
     0,
   );
@@ -534,6 +561,7 @@ export function buildDebuggingInvestigationReport({
 
   return {
     version: 1,
+    comparisonScope: "exploratory-synthetic-no-mcp",
     modelSlot,
     taskCount: tasks.length,
     repeatsPerCondition: expectedRepeats,
@@ -544,11 +572,12 @@ export function buildDebuggingInvestigationReport({
       promptedUsedVsNoMcp: promptedUsedComparison,
     },
     recovery: {
-      attempts: [...recoveryAttempts],
+      metadataProvided: recoveryMetadataProvided ?? recoveryAttempts !== undefined,
+      attempts: [...attempts],
       failedTrialsWithoutRows: unknownUsageTrials,
       trialsWithUnknownUsage: unknownUsageTrials,
     },
-    gainDecision: makeGainDecision(promptedUsedComparison),
+    exploratoryInterpretation: makeExploratoryInterpretation(promptedUsedComparison),
     completeness: {
       trialsComplete: Object.values(arms).every(trialComplete),
       tokenUsageComplete: Object.values(arms).every(tokenUsageComplete) && unknownUsageTrials === 0,
@@ -570,12 +599,12 @@ function percentagePoints(value: number | null): string {
 }
 
 export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigationReport): string {
-  const armRows = Object.entries(report.arms).map(
-    ([name, arm]) =>
-      `| ${name} | ${String(arm.correctTrials)}/${String(arm.gradedTrials)} | ${percent(arm.accuracy)} | ` +
-      `${String(arm.investigation.trialsWithCall)}/${String(arm.expectedTrials)} (${percent(arm.investigation.callRate)}) | ` +
-      `${String(arm.investigation.calls)} | ${String(arm.mcp.isErrorResults)}/${String(arm.mcp.calls)} (${percent(arm.mcp.isErrorRate)}) | ` +
-      `${tokenCell(arm.tokens.inputTokens)} | ${tokenCell(arm.tokens.outputTokens)} | ${tokenCell(arm.tokens.totalTokens)} |`,
+  const conditionRows = Object.entries(report.arms).map(
+    ([name, condition]) =>
+      `| ${name} | ${String(condition.correctTrials)}/${String(condition.gradedTrials)} | ${percent(condition.accuracy)} | ` +
+      `${String(condition.investigation.trialsWithCall)}/${String(condition.expectedTrials)} (${percent(condition.investigation.callRate)}) | ` +
+      `${String(condition.investigation.calls)} | ${String(condition.mcp.isErrorResults)}/${String(condition.mcp.calls)} (${percent(condition.mcp.isErrorRate)}) | ` +
+      `${tokenCell(condition.tokens.inputTokens)} | ${tokenCell(condition.tokens.outputTokens)} | ${tokenCell(condition.tokens.totalTokens)} |`,
   );
   const comparisons: { label: string; comparison: DebuggingPairedComparison }[] = [
     {
@@ -605,9 +634,9 @@ export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigat
     );
   });
   const completenessRows = Object.entries(report.arms).map(
-    ([name, arm]) =>
-      `| ${name} | ${String(arm.missingTrials)} | ${String(arm.duplicateTrials)} | ${String(arm.failedTrials)} | ` +
-      `${String(arm.ungradedTrials)} | ${String(arm.tokens.incompleteUsageRequests)} | ${String(arm.tokens.incompleteUsageTrials)} |`,
+    ([name, condition]) =>
+      `| ${name} | ${String(condition.missingTrials)} | ${String(condition.duplicateTrials)} | ${String(condition.failedTrials)} | ` +
+      `${String(condition.ungradedTrials)} | ${String(condition.tokens.incompleteUsageRequests)} | ${String(condition.tokens.incompleteUsageTrials)} |`,
   );
   const recoveryRows = report.recovery.attempts.map(
     (attempt) =>
@@ -619,35 +648,37 @@ export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigat
   return [
     "# Debugging Investigation comparison",
     "",
-    `Model slot: ${report.modelSlot}. Tasks: ${String(report.taskCount)}. Repeats per arm: ${String(report.repeatsPerCondition)}.`,
+    `Model slot: ${report.modelSlot}. Tasks: ${String(report.taskCount)}. Repeats per Condition: ${String(report.repeatsPerCondition)}.`,
     `Trial data complete: ${String(report.completeness.trialsComplete)}. Token usage complete: ${String(report.completeness.tokenUsageComplete)}.`,
+    "This synthetic no-MCP comparison is exploratory under ADR 0002 and does not support a product claim.",
     `Failed attempts without persisted rows: ${String(report.recovery.failedTrialsWithoutRows)}; token usage unknown for ${String(report.recovery.trialsWithUnknownUsage)}.`,
+    `Recovery metadata file: ${report.recovery.metadataProvided ? "provided" : "not provided"}.`,
     "",
-    "## Results by arm",
+    "## Results by Condition",
     "",
     "Input, output, and total tokens are observed totals from persisted result rows. Missing request counts remain explicit.",
     "",
-    "| Arm | Correct / graded | Accuracy | Trials with Investigation | Investigation calls | isError / MCP calls | Input tokens | Output tokens | Total tokens |",
+    "| Condition | Correct / graded | Accuracy | Trials with Investigation | Investigation calls | isError / MCP calls | Input tokens | Output tokens | Total tokens |",
     "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ...armRows,
+    ...conditionRows,
     "",
     "## Task-paired comparisons",
     "",
     "Mean differences and intervals are in percentage points. The interval is the task-level two-sided 95% normal approximation. Missing, failed, ungraded, and duplicate run counts are shown in that order.",
     "",
-    "| Candidate vs no-MCP | Paired tasks | Accuracy difference | 95% interval | Missing / failed / ungraded / duplicate runs |",
+    "| Candidate vs no-MCP Condition | Paired tasks | Accuracy difference | 95% interval | Missing / failed / ungraded / duplicate runs |",
     "|---|---:|---:|---:|---:|",
     ...comparisonRows,
     "",
-    "## Gain decision",
+    "## Exploratory interpretation",
     "",
-    `Decision: **${report.gainDecision.decision}**. ${report.gainDecision.explanation}`,
-    report.gainDecision.criterion,
+    `Interpretation: **${report.exploratoryInterpretation.decision}**. ${report.exploratoryInterpretation.explanation}`,
+    report.exploratoryInterpretation.criterion,
     "This comparison covers tasks where Luna called Investigation in both repeats. It does not isolate the causal effect of the tool because the model chose which tasks to use it on.",
     "",
     "## Incomplete data",
     "",
-    "| Arm | Missing trials | Duplicate trials | Failed trials | Ungraded trials | Requests missing complete usage | Trials with incomplete usage |",
+    "| Condition | Missing trials | Duplicate trials | Failed trials | Ungraded trials | Requests missing complete usage | Trials with incomplete usage |",
     "|---|---:|---:|---:|---:|---:|---:|",
     ...completenessRows,
     "",
@@ -747,8 +778,7 @@ async function main(directory: string): Promise<void> {
   }
   const taskSha256 = sha256(taskContents);
   const recoveryPath = path.join(directory, "recovery.json");
-  const recoveryContent = await readFile(recoveryPath, "utf8");
-  const recovery = recoverySchema.parse(JSON.parse(recoveryContent));
+  const recovery = await readRecoveryMetadata(recoveryPath);
   const allowedRunIds = new Set([availableConfig.runId, promptedConfig.runId]);
   if (recovery.attempts.some((attempt) => !allowedRunIds.has(attempt.runId))) {
     throw new Error("Recovery metadata references a run outside the frozen configs.");
@@ -784,6 +814,7 @@ async function main(directory: string): Promise<void> {
     modelSlot: availableConfig.models[0]?.id ?? "",
     expectedRepeats: 2,
     recoveryAttempts: recovery.attempts,
+    recoveryMetadataProvided: recovery.provided,
   });
   const markdown = renderDebuggingInvestigationMarkdown(report);
   const suffix =

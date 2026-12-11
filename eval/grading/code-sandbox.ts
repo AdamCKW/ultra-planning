@@ -44,6 +44,10 @@ export type CodeSandboxConfig = z.infer<typeof codeSandboxConfigSchema>;
 
 export type CodeExecutionLanguage = "python" | "javascript";
 
+export function sandboxCandidateFilename(language: CodeExecutionLanguage): string {
+  return language === "javascript" ? "probe.mjs" : "candidate.py";
+}
+
 export interface CodeExecutionRequest {
   code: string;
   input: string;
@@ -77,7 +81,7 @@ export function buildDockerCommand(options: {
     throw new Error("Docker cidfile path must be absolute.");
   if (options.candidateDirectory.includes(","))
     throw new Error("Candidate directory cannot contain commas for a Docker mount.");
-  const candidateFile = language === "javascript" ? "probe.mjs" : "candidate.py";
+  const candidateFile = sandboxCandidateFilename(language);
   const runtime = language === "javascript" ? "node" : "python3";
   const mount = `type=bind,source=${options.candidateDirectory},target=/input,readonly`;
   return {
@@ -258,7 +262,7 @@ async function runDocker(
   const candidateDirectory = await mkdtemp(path.join(tmpdir(), "ultrathinking-code-"));
   const dockerConfigDirectory = await mkdtemp(path.join(tmpdir(), "ultrathinking-docker-config-"));
   try {
-    const candidateFile = request.language === "javascript" ? "probe.mjs" : "candidate.py";
+    const candidateFile = sandboxCandidateFilename(request.language);
     await writeFile(path.join(candidateDirectory, candidateFile), request.code, { mode: 0o444 });
     await chmod(candidateDirectory, 0o755);
     const command = buildDockerCommand({

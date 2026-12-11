@@ -75,14 +75,29 @@ const tokenUsageSchema = z.object({
 export type TokenUsage = z.infer<typeof tokenUsageSchema>;
 
 const toolCallSchema = z.object({ name: z.string(), input: jsonValueSchema });
+const telemetryCountSchema = z.number().int().nonnegative().nullable().default(null);
+const telemetryHashSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .nullable()
+  .default(null);
+export const toolDefinitionBasisSchema = z.enum([
+  "provider-request",
+  "mcp-catalog",
+  "runner-input",
+  "unavailable",
+]);
+export type ToolDefinitionBasis = z.infer<typeof toolDefinitionBasisSchema>;
+const optionalToolDefinitionBasisSchema = toolDefinitionBasisSchema.nullable().default(null);
 
 const stepLogSchema = z.object({
   stepNumber: z.number().int().nonnegative(),
   finishReason: z.string(),
   toolCalls: z.array(toolCallSchema),
-  toolDefinitionTokens: z.number().int().nonnegative(),
-  toolDefinitionsSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  isErrorCount: z.number().int().nonnegative(),
+  toolDefinitionTokens: telemetryCountSchema,
+  toolDefinitionsSha256: telemetryHashSchema,
+  toolDefinitionBasis: optionalToolDefinitionBasisSchema,
+  isErrorCount: telemetryCountSchema,
   usage: tokenUsageSchema,
   estimatedCostUsd: z.number(),
   actualCostUsd: z.number().nullable(),
@@ -143,9 +158,9 @@ export const evalRunResultSchema = z.object({
   errorKind: z.string().nullable(),
   toolCallCount: z.number().int().nonnegative(),
   toolCalled: z.boolean(),
-  toolDefinitionTokens: z.number().int().nonnegative(),
-  toolDefinitionsSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  isErrorCount: z.number().int().nonnegative(),
+  toolDefinitionTokens: telemetryCountSchema,
+  toolDefinitionsSha256: telemetryHashSchema,
+  isErrorCount: telemetryCountSchema,
   thoughtCount: z.number().int().nonnegative(),
   markedNudgeCount: z.number().int().nonnegative(),
   checkTransitions: z.array(checkTransitionSchema),

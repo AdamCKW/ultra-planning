@@ -12,6 +12,8 @@ const maxThoughts = 512;
 const maxConclusions = 32;
 const maxHttpScopes = 16;
 const defaultHttpScopeIdleTimeoutMs = 30 * 60 * 1000;
+const investigationJsonValueSchema = z.json();
+type InvestigationJsonValue = z.output<typeof investigationJsonValueSchema>;
 
 const investigationIdSchema = z
   .uuid()
@@ -280,6 +282,79 @@ function simplifyJsonSchema(schema: JsonSchemaValue): JsonSchemaValue {
   return simplified;
 }
 
+function allowsNull(schema: JsonSchemaValue): boolean {
+  if (typeof schema === "boolean") return schema;
+  if (schema.type === "null" || (Array.isArray(schema.type) && schema.type.includes("null"))) {
+    return true;
+  }
+  return schema.anyOf?.some((variant) => allowsNull(variant)) ?? false;
+}
+
+function makeNullable(schema: JsonSchemaValue): JsonSchema {
+  if (typeof schema === "boolean") return schema ? {} : { not: {} };
+  if (allowsNull(schema)) return schema;
+  if (typeof schema.type === "string") {
+    return { ...strictJsonSchema(schema), type: [schema.type, "null"] };
+  }
+  return {
+    ...(typeof schema === "object" && schema.description !== undefined
+      ? { description: schema.description }
+      : {}),
+    anyOf: [strictJsonSchema(schema), { type: "null" }],
+  };
+}
+
+function strictJsonSchema(schema: JsonSchemaValue): JsonSchema {
+  if (typeof schema === "boolean") return schema ? {} : { not: {} };
+  const strict: JsonSchema = { ...schema };
+  if (schema.properties !== undefined || schema.type === "object") {
+    const sourceProperties = schema.properties ?? {};
+    const required = new Set(schema.required ?? []);
+    const properties = Object.fromEntries(
+      Object.entries(sourceProperties).map(([propertyName, propertySchema]) => {
+        const child = strictJsonSchema(propertySchema);
+        return [propertyName, required.has(propertyName) ? child : makeNullable(child)];
+      }),
+    );
+    strict.properties = properties;
+    strict.required = Object.keys(properties);
+    strict.additionalProperties = false;
+  }
+  if (schema.items !== undefined) {
+    strict.items = Array.isArray(schema.items)
+      ? schema.items.map(strictJsonSchema)
+      : strictJsonSchema(schema.items);
+  }
+  if (schema.anyOf !== undefined) strict.anyOf = schema.anyOf.map(strictJsonSchema);
+  if (schema.allOf !== undefined) strict.allOf = schema.allOf.map(strictJsonSchema);
+  return strict;
+}
+
+function removeNullPlaceholders(
+  schema: JsonSchemaValue,
+  value: InvestigationJsonValue,
+): InvestigationJsonValue {
+  if (
+    typeof schema === "boolean" ||
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    schema.properties === undefined
+  ) {
+    return value;
+  }
+  const properties = schema.properties;
+  const input = value;
+  const normalized: { [key: string]: InvestigationJsonValue } = {};
+  for (const [key, childValue] of Object.entries(input)) {
+    const childSchema = properties[key];
+    if (childSchema !== undefined && childValue === null && allowsNull(childSchema)) continue;
+    normalized[key] =
+      childSchema === undefined ? childValue : removeNullPlaceholders(childSchema, childValue);
+  }
+  return normalized;
+}
+
 function fieldDescription(schema: JsonSchemaValue, propertyName: string): string | undefined {
   if (typeof schema === "boolean") {
     return undefined;
@@ -347,12 +422,37 @@ function createFlatActionInputSchema<Schema extends z.ZodType>(
   const actionJson = z.toJSONSchema(schema, { io: "input" });
   const actionDescription = describeActionContract(actionJson, actionNames);
   const actionInputSchema = z.object({ action: z.string() }).passthrough();
+  const rootSchema: JsonSchema = { ...actionJson };
+  delete rootSchema.oneOf;
+  delete rootSchema.properties;
+  delete rootSchema.required;
+  const properties: Record<string, JsonSchemaValue> = {};
+  for (const variant of unionVariants(actionJson)) {
+    Object.assign(properties, variant.properties ?? {});
+  }
+  properties["action"] = {
+    type: "string",
+    enum: [...actionNames],
+    description: actionDescription,
+  };
+  const inputSchema: JsonSchema = {
+    ...rootSchema,
+    type: "object",
+    properties,
+    required: ["action"],
+    additionalProperties: false,
+  };
+  const flatInputSchema = strictJsonSchema(simplifyJsonSchema(inputSchema));
   return {
     "~standard": {
       ...schema["~standard"],
       validate: (input) => {
         const actionInput = actionInputSchema.safeParse(input);
-        const parsed = schema.safeParse(input);
+        const jsonInput = investigationJsonValueSchema.safeParse(input);
+        const normalizedInput = jsonInput.success
+          ? removeNullPlaceholders(flatInputSchema, jsonInput.data)
+          : input;
+        const parsed = schema.safeParse(normalizedInput);
         return parsed.success
           ? { value: parsed.data }
           : {
@@ -369,32 +469,7 @@ function createFlatActionInputSchema<Schema extends z.ZodType>(
       },
       jsonSchema: {
         ...schema["~standard"].jsonSchema,
-        input: () => {
-          const rootSchema: JsonSchema = { ...actionJson };
-          delete rootSchema.oneOf;
-          delete rootSchema.properties;
-          delete rootSchema.required;
-          const properties: Record<string, JsonSchemaValue> = {};
-          for (const variant of unionVariants(actionJson)) {
-            Object.assign(properties, variant.properties ?? {});
-          }
-          for (const [propertyName, value] of Object.entries(properties)) {
-            properties[propertyName] = simplifyJsonSchema(value);
-          }
-          properties["action"] = {
-            type: "string",
-            enum: [...actionNames],
-            description: actionDescription,
-          };
-          const inputSchema: JsonSchema = {
-            ...rootSchema,
-            type: "object",
-            properties,
-            required: ["action"],
-            additionalProperties: false,
-          };
-          return simplifyJsonSchema(inputSchema);
-        },
+        input: () => flatInputSchema,
       },
     },
   };

@@ -8,8 +8,11 @@ import { fromJsonSchema } from "@modelcontextprotocol/server";
 import { expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { jsonValueSchema } from "../../eval/shared/json.js";
 import { serverCommand } from "../support/server-command.js";
 import { callWorkThrough } from "../support/work-through-client.js";
+
+import type { JsonValue } from "../../eval/shared/json.js";
 
 const reference = z.object({ id: z.string() });
 const opened = z.object({ investigation: reference, branch: reference, thought: reference });
@@ -25,6 +28,8 @@ const propertiesSchema = z.record(z.string(), propertySchema);
 const modelSchemaShape = z.looseObject({
   type: z.literal("object"),
   properties: propertiesSchema,
+  required: z.array(z.string()),
+  additionalProperties: z.boolean(),
 });
 const modelToolInputSchema = z.looseObject({ jsonSchema: modelSchemaShape });
 const investigationPropertySchema = z.looseObject({
@@ -37,6 +42,8 @@ const investigationPropertySchema = z.looseObject({
 const investigationInputSchema = z.looseObject({
   type: z.literal("object"),
   properties: z.record(z.string(), investigationPropertySchema),
+  required: z.array(z.string()),
+  additionalProperties: z.boolean(),
 });
 
 const binary = process.env["ULTRA_PLANNING_TEST_BIN"];
@@ -53,8 +60,34 @@ async function connect(): Promise<Client> {
 
 function tool(
   client: Client,
-): (args: Record<string, string | number | object>) => ReturnType<Client["callTool"]> {
+): (args: Record<string, string | number | object | null>) => ReturnType<Client["callTool"]> {
   return async (args) => await client.callTool({ name: "investigation", arguments: args });
+}
+
+function expectStrictObjects(value: JsonValue): void {
+  if (Array.isArray(value)) {
+    for (const child of value) expectStrictObjects(child);
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  const type = value["type"];
+  const types = Array.isArray(type) ? type : [type];
+  if (types.includes("object")) {
+    const propertiesValue = value["properties"];
+    const properties =
+      propertiesValue !== null &&
+      typeof propertiesValue === "object" &&
+      !Array.isArray(propertiesValue)
+        ? propertiesValue
+        : {};
+    const requiredValue = value["required"];
+    const required = Array.isArray(requiredValue)
+      ? requiredValue.filter((field): field is string => typeof field === "string")
+      : undefined;
+    expect(value["additionalProperties"]).toBe(false);
+    expect(required?.toSorted()).toEqual(Object.keys(properties).toSorted());
+  }
+  for (const child of Object.values(value)) expectStrictObjects(child);
 }
 
 it("advertises valid flat action arguments to AI SDK models", async () => {
@@ -78,20 +111,36 @@ it("advertises valid flat action arguments to AI SDK models", async () => {
     const schema = fromJsonSchema(modelSchema);
     const validate = schema["~standard"].validate;
     const open = { action: "open", title: "Migration", content: "Compare approaches" };
-    expect(await validate(open)).toEqual({ value: open });
-    expect(await validate({ action: "list" })).toEqual({ value: { action: "list" } });
-    expect(await validate({ action: "list", title: open.title })).toEqual({
-      value: { action: "list", title: open.title },
-    });
-    expect(await validate({ action: "open", title: open.title })).toEqual({
-      value: { action: "open", title: open.title },
-    });
+    const strictOpen = {
+      ...open,
+      ...Object.fromEntries(
+        Object.keys(modelSchema["properties"])
+          .filter((name) => !["action", "title", "content"].includes(name))
+          .map((name) => [name, null]),
+      ),
+    };
+    expect(await validate(strictOpen)).toEqual({ value: strictOpen });
+    expect(await validate(open)).toHaveProperty("issues");
     expect(await client.callTool({ name: "investigation", arguments: open })).toMatchObject({
       structuredContent: {
         investigation: { title: open.title },
         thought: { content: open.content },
       },
     });
+    expect(
+      (await client.callTool({ name: "investigation", arguments: strictOpen })).isError,
+    ).not.toBe(true);
+    expect(
+      (await client.callTool({ name: "investigation", arguments: { action: "list" } })).isError,
+    ).not.toBe(true);
+    expect(
+      (
+        await client.callTool({
+          name: "investigation",
+          arguments: { ...open, unexpected: null },
+        })
+      ).isError,
+    ).toBe(true);
     expect(
       await client.callTool({
         name: "investigation",
@@ -114,9 +163,17 @@ it("lists a flat action contract with UUID IDs and no oneOf", async () => {
     }
     const schema = investigationInputSchema.parse(investigationTool.inputSchema);
     expect(schema.type).toBe("object");
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.required.toSorted()).toEqual(Object.keys(schema.properties).toSorted());
+    expectStrictObjects(jsonValueSchema.parse(investigationTool.inputSchema));
     const serializedSchema = JSON.stringify(investigationTool.inputSchema);
     expect(serializedSchema).not.toContain('"oneOf"');
     expect(serializedSchema).not.toContain('"pattern"');
+    expect(serializedSchema).not.toContain('"allOf"');
+    expect(serializedSchema).not.toContain('"not"');
+    expect(serializedSchema).toContain('"format":"uuid"');
+    expect(serializedSchema).toContain('"type":["string","null"]');
+    expect(serializedSchema).toContain('"null"');
     expect(schema.properties["action"]?.enum).toEqual([
       "open",
       "list",
@@ -136,13 +193,13 @@ it("lists a flat action contract with UUID IDs and no oneOf", async () => {
       "expectedThoughtId",
       "revisesThoughtId",
     ]) {
-      expect(schema.properties[field]?.format).toBe("uuid");
+      expect(JSON.stringify(schema.properties[field])).toContain('"format":"uuid"');
     }
-    expect(schema.properties["observationIds"]?.items?.format).toBe("uuid");
+    expect(JSON.stringify(schema.properties["observationIds"])).toContain('"format":"uuid"');
     expect(schema.properties["observation"]?.description).toBe(
       "Record the host-reported Probe or Check outcome.",
     );
-    expect(schema.properties["observation"]?.properties?.["kind"]?.description).toBe(
+    expect(JSON.stringify(schema.properties["observation"])).toContain(
       "For Probe, provide probe, outcome. For Check, provide probe, outcome, claim, source.",
     );
     expect(schema.properties["action"]?.description).toBe(
@@ -196,6 +253,35 @@ it("returns actionable errors for missing and extra fields over stdio", async ()
       .join("\n");
     expect(extraFieldText).toContain("open does not take branchId");
     expect(extraFieldText).toContain("Branch ID from open, inspect, or fork");
+  } finally {
+    await client.close();
+  }
+});
+
+it("keeps Investigation value and collection size caps under the strict input schema", async () => {
+  const client = await connect();
+  const call = tool(client);
+  try {
+    expect(
+      (
+        await call({
+          action: "open",
+          title: "Bounds",
+          content: "x".repeat(1001),
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await call({
+          action: "conclude",
+          investigationId: randomUUID(),
+          finding: "Bounded references",
+          observationIds: Array.from({ length: 17 }, () => randomUUID()),
+          openQuestions: [],
+        })
+      ).isError,
+    ).toBe(true);
   } finally {
     await client.close();
   }

@@ -3,6 +3,9 @@ import { createOpenAI, openai } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { z } from "zod";
 
+import { jsonValueSchema } from "../shared/json.js";
+
+import type { JsonValue } from "../shared/json.js";
 import type { ApiModelSlot, ChatGPTPlanSlot, ModelSlot } from "./config.js";
 import type { LanguageModel } from "ai";
 
@@ -14,7 +17,12 @@ export async function openChatGPTPlan(
   accessToken: string,
   slots: readonly ChatGPTPlanSlot[],
   fetchOpenAI: typeof fetch = fetch,
-): Promise<(slot: ChatGPTPlanSlot) => LanguageModel> {
+): Promise<
+  (
+    slot: ChatGPTPlanSlot,
+    onProviderRequestTools?: (definitions: readonly JsonValue[]) => void,
+  ) => LanguageModel
+> {
   const response = await fetchOpenAI(`${OPENAI_API}/models`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     redirect: "error",
@@ -33,12 +41,28 @@ export async function openChatGPTPlan(
     }
   }
 
-  const provider = createOpenAI({
-    apiKey: accessToken,
-    baseURL: OPENAI_API,
-    fetch: async (input, init) => await fetchOpenAI(input, { ...init, redirect: "error" }),
-  });
-  return (slot) => provider.responses(slot.model);
+  return (slot, onProviderRequestTools) => {
+    const provider = createOpenAI({
+      apiKey: accessToken,
+      baseURL: OPENAI_API,
+      fetch: async (input, init) => {
+        const body = init?.body;
+        if (typeof body === "string") {
+          try {
+            const parsed = jsonValueSchema.parse(JSON.parse(body));
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const tools = parsed["tools"];
+              if (Array.isArray(tools)) onProviderRequestTools?.(tools);
+            }
+          } catch {
+            // The provider request still proceeds; missing telemetry stays unavailable.
+          }
+        }
+        return await fetchOpenAI(input, { ...init, redirect: "error" });
+      },
+    });
+    return provider.responses(slot.model);
+  };
 }
 
 function credentialFor(slot: ApiModelSlot): string | undefined {

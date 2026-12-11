@@ -26,6 +26,7 @@ function step(stepNumber: number, totalTokens: number, toolName?: string): StepL
     toolCalls: toolName === undefined ? [] : [{ name: toolName, input: { action: "open" } }],
     toolDefinitionTokens: 0,
     toolDefinitionsSha256: "a".repeat(64),
+    toolDefinitionBasis: "mcp-catalog",
     isErrorCount: 0,
     usage: {
       inputTokens: totalTokens - 10,

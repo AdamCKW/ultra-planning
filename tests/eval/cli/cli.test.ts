@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { runEvaluationCommand, shouldPersistResultRow } from "../../../eval/cli.js";
-import { parseJsonLines } from "../../../eval/shared/json.js";
+import { jsonObjectSchema, parseJsonLines } from "../../../eval/shared/json.js";
 import { evalRunResultSchema } from "../../../eval/shared/schema.js";
 import { evaluationConfig, fixtureSlot, runRow } from "../support/records.js";
 import { createTempDirectory } from "../support/temp-directory.js";
@@ -150,19 +150,26 @@ describe("evaluation CLI task-to-result path", () => {
     const rows = (await readFile(resultsPath, "utf8"))
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
+      .map((line) => jsonObjectSchema.parse(JSON.parse(line)));
     const first = rows[0];
     if (first === undefined) throw new Error("Expected the initial result row.");
     const {
       toolDefinitionTokens: _tokens,
       toolDefinitionsSha256: _hash,
+      toolDefinitionBasis: _basis,
       isErrorCount: _errors,
       ...legacy
     } = first;
-    legacy["steps"] = (legacy["steps"] as Record<string, unknown>[]).map((savedStep) => {
+    const savedSteps = legacy["steps"];
+    if (!Array.isArray(savedSteps)) throw new Error("Expected saved steps.");
+    legacy["steps"] = savedSteps.map((savedStep) => {
+      if (savedStep === null || typeof savedStep !== "object" || Array.isArray(savedStep)) {
+        throw new Error("Expected a saved step object.");
+      }
       const {
         toolDefinitionTokens: _stepTokens,
         toolDefinitionsSha256: _stepHash,
+        toolDefinitionBasis: _stepBasis,
         isErrorCount: _stepErrors,
         ...legacyStep
       } = savedStep;
@@ -189,6 +196,7 @@ describe("evaluation CLI task-to-result path", () => {
         {
           toolDefinitionTokens: null,
           toolDefinitionsSha256: null,
+          toolDefinitionBasis: null,
           isErrorCount: null,
         },
       ],
