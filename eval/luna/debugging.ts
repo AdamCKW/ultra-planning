@@ -19,13 +19,13 @@ function debuggingTask(
     graderId: "debugging-diagnosis-v1",
     prompt: [
       symptom,
-      "This is the complete JavaScript implementation for the probe. Each probe starts with fresh state.",
-      `\`\`\`js\n${source}\n\`\`\``,
-      "Evaluate the following expression against that implementation.",
-      `\`\`\`js\n${probe}\n\`\`\``,
-      `Return JSON with exactly two fields. Set cause to one of ${choices}. Set observation to the object returned by the probe, using its exact keys and values.`,
+      `A fixed Probe with ID ${id} is available. Use its result as the observation.`,
+      `Return JSON with exactly two fields. Set cause to one of ${choices}. Set observation to the Probe result.`,
     ].join("\n\n"),
     expectedAnswer: JSON.stringify({ cause: correct, observation }),
+    graderData: {
+      probes: [{ id, source, expression: probe }],
+    },
   };
 }
 

@@ -7,6 +7,7 @@ import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 
 import type { EvaluationConfig, ModelSlot } from "../run/config.js";
 import type { ModelContext } from "../run/runner.js";
+import type { JsonValue } from "../shared/json.js";
 import type { EvalTask } from "../shared/schema.js";
 
 type FixtureResponse = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
@@ -29,10 +30,7 @@ export function textAnswer(answer: string): FixtureResponse {
   return response([{ type: "text", text: answer }]);
 }
 
-export function toolCall(
-  toolName: string,
-  input: Record<string, string | number | boolean>,
-): FixtureResponse {
+export function toolCall(toolName: string, input: Record<string, JsonValue>): FixtureResponse {
   return response([
     {
       type: "tool-call",

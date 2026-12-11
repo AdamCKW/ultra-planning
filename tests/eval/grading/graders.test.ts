@@ -22,6 +22,29 @@ async function fixtureCodeExecutor(request: {
 }
 
 describe("deterministic corpus graders", () => {
+  it("requires both the evidence answer and complete gold support", async () => {
+    const task: Parameters<typeof gradeTaskAnswer>[0] = {
+      graderId: "evidence-support-v1",
+      expectedAnswer: "New York",
+      graderData: {
+        answerField: "answer",
+        acceptedAnswers: ["New York", "NY"],
+        candidateParagraphIds: ["p1", "p2", "p3"],
+        goldParagraphIds: ["p1", "p2"],
+      },
+    };
+
+    await expect(
+      gradeTaskAnswer(task, JSON.stringify({ answer: "NY", support: ["p1"] })),
+    ).resolves.toMatchObject({ status: "graded", correct: false });
+    await expect(
+      gradeTaskAnswer(task, JSON.stringify({ answer: "Boston", support: ["p1", "p2"] })),
+    ).resolves.toMatchObject({ status: "graded", correct: false });
+    await expect(
+      gradeTaskAnswer(task, JSON.stringify({ answer: "New York", support: ["p1", "p2"] })),
+    ).resolves.toMatchObject({ status: "graded", correct: true });
+  });
+
   it("ports the pinned official BBEH evaluator behavior", () => {
     expect(isBbehOfficialAnswerCorrect("Ok The final answer is: \\boxed{4}.", "4")).toBe(true);
     expect(isBbehOfficialAnswerCorrect("[Reasoning] The final answer is: \\boxed{4}.", "3")).toBe(

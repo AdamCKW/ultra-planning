@@ -240,7 +240,7 @@ export async function runEvaluationCommand(
       config.maxSteps *
       slots.reduce((sum, slot) => sum + slot.repeats, 0);
     process.stderr.write(
-      `Ultra Planning will send scenario prompts and local tool results to OpenAI using your ChatGPT plan, with up to ${String(maxRequests)} model requests. ` +
+      `Chronovex MCP will send scenario prompts and local tool results to OpenAI using your ChatGPT plan, with up to ${String(maxRequests)} model requests. ` +
         "OpenAI's preview does not accept an output-token limit. The session and results are stored locally.\n" +
         "Manage plan usage at https://chatgpt.com/settings/usage. Review https://openai.com/policies/sign-in-with-chatgpt-terms/.\n",
     );

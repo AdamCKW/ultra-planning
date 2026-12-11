@@ -18,6 +18,10 @@ const hardCategories = ["logic", "planning", "constraints", "debugging"] as cons
 const systemPrompt = "Solve the task and give a concise answer. Use tools only when useful.";
 const promptedSystemPrompt =
   "Solve the task and give a concise answer. Before giving your final answer, use the Ultra Planning MCP tool to work through or check your reasoning. Follow the task's requested answer format.";
+const debuggingCodeSandbox = {
+  image:
+    "node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f",
+};
 
 function runConfig(cohort: "hard" | "easy" | "prompted"): EvaluationConfig {
   return {
@@ -52,6 +56,7 @@ function runConfig(cohort: "hard" | "easy" | "prompted"): EvaluationConfig {
     },
     ledgerPath: `${cohort}.ledger.json`,
     resultsPath: `${cohort}.results.jsonl`,
+    ...(cohort === "hard" && { codeSandbox: debuggingCodeSandbox }),
   };
 }
 

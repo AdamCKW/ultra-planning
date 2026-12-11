@@ -52,9 +52,9 @@ Build and pack the candidate, install it into a fresh directory, and run the MCP
 ```sh
 pnpm build
 pnpm pack
-candidate="$PWD/ultra-planning-0.2.0-rc.0.tgz"
+candidate="$PWD/chronovex-mcp-0.2.0-rc.0.tgz"
 install_dir=$(mktemp -d)
 (cd "$install_dir" && npm install --no-audit --no-fund "$candidate")
-ULTRA_PLANNING_TEST_BIN="$install_dir/node_modules/.bin/ultra-planning" \
+ULTRA_PLANNING_TEST_BIN="$install_dir/node_modules/.bin/chronovex-mcp" \
   pnpm exec vp test tests/integration/investigation.test.ts
 ```

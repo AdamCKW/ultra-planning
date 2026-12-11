@@ -32,7 +32,7 @@ Treat `scopeId` as a bearer capability. Anyone who obtains it can access that sc
 
 ## Self-hosted gateway boundary
 
-Ultra Planning does not provide TLS termination or authentication. Put the HTTP listener behind an authentication gateway operated by the self-hoster:
+Chronovex MCP does not provide TLS termination or authentication. Put the HTTP listener behind an authentication gateway operated by the self-hoster:
 
 1. Bind the backend to loopback when the gateway runs on the same machine. Otherwise bind only to a private interface and firewall the backend port from every untrusted network.
 2. Terminate TLS at the gateway and require credentials there. Return `401` when credentials are missing and `403` when credentials are present but invalid or unauthorized.

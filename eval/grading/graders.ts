@@ -431,6 +431,105 @@ function graded(isCorrect: boolean, reason: string | null = null): TaskGrade {
   return { status: "graded", correct: isCorrect, reason };
 }
 
+const evidenceGraderDataSchema = z.strictObject({
+  answerField: z.enum(["answer", "label"]),
+  acceptedAnswers: z.array(z.string().min(1)).optional(),
+  candidateParagraphIds: z.array(z.string().min(1)).min(1),
+  goldParagraphIds: z.array(z.string().min(1)),
+});
+const evidenceAnswerTextSchema = z.string().min(1);
+const evidenceSupportIdsSchema = z.array(z.string());
+const evidenceAnswerObjectSchema = z.strictObject({
+  answer: evidenceAnswerTextSchema,
+  support: evidenceSupportIdsSchema,
+});
+const evidenceLabelObjectSchema = z.strictObject({
+  label: evidenceAnswerTextSchema,
+  support: evidenceSupportIdsSchema,
+});
+const evidenceAnswerSchema = z.union([evidenceAnswerObjectSchema, evidenceLabelObjectSchema]);
+
+export interface EvidenceSupportAssessment extends TaskGrade {
+  answerCorrect: boolean | null;
+  truePositives: number;
+  falsePositives: number;
+  falseNegatives: number;
+}
+
+export function assessEvidenceSupportAnswer(
+  task: Pick<EvalTask, "expectedAnswer" | "graderData">,
+  answer: string,
+): EvidenceSupportAssessment {
+  const parsedData = evidenceGraderDataSchema.safeParse(task.graderData);
+  if (!parsedData.success) {
+    return {
+      ...ungraded("Evidence task is missing its answer field or paragraph IDs."),
+      answerCorrect: null,
+      truePositives: 0,
+      falsePositives: 0,
+      falseNegatives: 0,
+    };
+  }
+  const { answerField, candidateParagraphIds, goldParagraphIds } = parsedData.data;
+  const candidates = new Set(candidateParagraphIds);
+  const gold = new Set(goldParagraphIds);
+  if (
+    candidates.size !== candidateParagraphIds.length ||
+    gold.size !== goldParagraphIds.length ||
+    [...gold].some((paragraphId) => !candidates.has(paragraphId))
+  ) {
+    return {
+      ...ungraded("Evidence task paragraph IDs must be unique, with every gold ID in the prompt."),
+      answerCorrect: null,
+      truePositives: 0,
+      falsePositives: 0,
+      falseNegatives: 0,
+    };
+  }
+
+  const responseText = answer.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1");
+  let response: z.infer<typeof evidenceAnswerSchema> | undefined;
+  try {
+    const parsed = evidenceAnswerSchema.safeParse(JSON.parse(responseText));
+    if (parsed.success) response = parsed.data;
+  } catch {
+    response = undefined;
+  }
+  const answerValue =
+    response === undefined
+      ? undefined
+      : "answer" in response
+        ? answerField === "answer"
+          ? response.answer
+          : undefined
+        : answerField === "label"
+          ? response.label
+          : undefined;
+  const predicted = new Set(response?.support ?? []);
+  const truePositives = [...predicted].filter((paragraphId) => gold.has(paragraphId)).length;
+  const falsePositives = [...predicted].filter((paragraphId) => !gold.has(paragraphId)).length;
+  const falseNegatives = [...gold].filter((paragraphId) => !predicted.has(paragraphId)).length;
+  const acceptedAnswers = [task.expectedAnswer, ...(parsedData.data.acceptedAnswers ?? [])].map(
+    normalizeAnswer,
+  );
+  const answerCorrect =
+    answerValue !== undefined && acceptedAnswers.includes(normalizeAnswer(answerValue));
+  const failures = [
+    ...(!answerCorrect ? ["Answer does not match the normalized answer key."] : []),
+    ...(falseNegatives > 0
+      ? ["Cited paragraph IDs do not cover every gold supporting paragraph."]
+      : []),
+  ];
+
+  return {
+    ...graded(failures.length === 0, failures.length === 0 ? null : failures.join(" ")),
+    answerCorrect,
+    truePositives,
+    falsePositives,
+    falseNegatives,
+  };
+}
+
 function extractPythonCandidate(answer: string): { source: string | null; reason: string | null } {
   if (!answer.includes("```")) return { source: answer.trim(), reason: null };
   const match = /^\s*```([A-Za-z0-9_-]*)\s*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(answer);
@@ -461,6 +560,9 @@ export async function gradeTaskAnswer(
       if (expected === undefined) return ungraded("Invalid debugging answer key.");
       const actual = parseDiagnosis(answer);
       return graded(isDeepStrictEqual(actual, expected));
+    }
+    case "evidence-support-v1": {
+      return assessEvidenceSupportAnswer(task, answer);
     }
     case "exact-answer-v1": {
       const final = finalAnswer(answer);
