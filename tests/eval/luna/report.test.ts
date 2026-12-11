@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildLunaHardComparisonReport, buildLunaUsageReport } from "../../../eval/luna/report.js";
+import {
+  assertAllowedNoMcpCalls,
+  buildLunaHardComparisonReport,
+  buildLunaUsageReport,
+} from "../../../eval/luna/report.js";
 import { evalRunResultSchema } from "../../../eval/shared/schema.js";
 import { sha256 } from "../../../eval/shared/utilities.js";
 import { runRow } from "../support/records.js";
 
-import type { EvalRunResult, StepLog } from "../../../eval/shared/schema.js";
+import type { EvalRunResult, EvalTask, StepLog } from "../../../eval/shared/schema.js";
 
 const emptyToolDefinitionsSha256 = sha256("[]");
 
@@ -76,6 +80,51 @@ function easyCohortRows(
 }
 
 describe("Luna usage report", () => {
+  it("accepts only task-owned host Probes in no-MCP debugging rows", () => {
+    const debuggingTask = {
+      id: "debug-probe",
+      category: "debugging",
+      graderId: "debugging-diagnosis-v1",
+      prompt: "Diagnose the fixture.",
+      expectedAnswer: "fixed",
+      graderData: {
+        probes: [{ id: "known-probe", source: "const value = 1", expression: "value" }],
+      },
+    } satisfies EvalTask;
+    const noMcpProbe = row("debug-probe", "no-mcp", {
+      toolCallCount: 1,
+      toolCalled: true,
+      steps: [
+        usageStep(0, 10, 5, null),
+        {
+          ...usageStep(1, 10, 5, null),
+          toolCalls: [{ name: "run_probe", input: { probeId: "known-probe" } }],
+        },
+      ],
+    });
+    expect(() => assertAllowedNoMcpCalls(noMcpProbe, debuggingTask)).not.toThrow();
+
+    for (const call of [
+      { name: "work_through", input: { kind: "check", content: "check" } },
+      { name: "shell", input: { command: "arbitrary" } },
+      { name: "run_probe", input: { probeId: "unknown-probe" } },
+    ]) {
+      const invalid = row("debug-probe", "no-mcp", {
+        toolCallCount: 1,
+        toolCalled: true,
+        steps: [{ ...usageStep(0, 10, 5, null), toolCalls: [call] }],
+      });
+      expect(() => assertAllowedNoMcpCalls(invalid, debuggingTask)).toThrow(/no-MCP.*run_probe/i);
+    }
+
+    const nonDebugTask = {
+      ...debuggingTask,
+      graderId: "exact-answer-v1" as const,
+      graderData: undefined,
+    };
+    expect(() => assertAllowedNoMcpCalls(noMcpProbe, nonDebugTask)).toThrow(/no-MCP.*run_probe/i);
+  });
+
   it("accepts pre-telemetry rows and keeps missing telemetry unknown", () => {
     const current = row("legacy", "ultrathinking");
     const legacy = JSON.parse(JSON.stringify(current)) as Record<string, unknown>;
