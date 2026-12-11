@@ -128,4 +128,71 @@ describe("evaluation CLI task-to-result path", () => {
     expect(manifestText).toContain('"authorization": "[REDACTED]"');
     expect(manifestText).not.toContain("mechanics-only-secret-marker");
   });
+
+  it("resumes a partial legacy result file without rewriting its saved row", async () => {
+    await using directory = await createTempDirectory();
+    const configPath = path.join(directory.path, "run.json");
+    const taskPath = path.join(directory.path, "tasks.jsonl");
+    const resultsPath = path.join(directory.path, "results.jsonl");
+    const config = evaluationConfig({
+      models: [{ ...fixtureSlot, repeats: 1 }],
+      taskFile: taskPath,
+      ledgerPath: path.join(directory.path, "budget.json"),
+      resultsPath,
+    });
+    await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+    await writeFile(
+      taskPath,
+      '{"id":"resume-math-1","category":"math","prompt":"What is 2 + 2?","expectedAnswer":"4"}\n',
+    );
+
+    await runEvaluationCommand(["--config", configPath, "--fixture"]);
+    const rows = (await readFile(resultsPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const first = rows[0];
+    if (first === undefined) throw new Error("Expected the initial result row.");
+    const {
+      toolDefinitionTokens: _tokens,
+      toolDefinitionsSha256: _hash,
+      isErrorCount: _errors,
+      ...legacy
+    } = first;
+    legacy["steps"] = (legacy["steps"] as Record<string, unknown>[]).map((savedStep) => {
+      const {
+        toolDefinitionTokens: _stepTokens,
+        toolDefinitionsSha256: _stepHash,
+        isErrorCount: _stepErrors,
+        ...legacyStep
+      } = savedStep;
+      return legacyStep;
+    });
+    const legacyLine = JSON.stringify(legacy);
+    await writeFile(resultsPath, `${legacyLine}\n`);
+
+    await runEvaluationCommand(["--config", configPath, "--fixture", "--resume"]);
+
+    const resultLines = (await readFile(resultsPath, "utf8")).trim().split("\n");
+    const resumed = parseJsonLines(
+      await readFile(resultsPath, "utf8"),
+      evalRunResultSchema,
+      "resumed results",
+    );
+    expect(resultLines[0]).toBe(legacyLine);
+    expect(resumed).toHaveLength(3);
+    expect(resumed[0]).toMatchObject({
+      toolDefinitionTokens: null,
+      toolDefinitionsSha256: null,
+      isErrorCount: null,
+      steps: [
+        {
+          toolDefinitionTokens: null,
+          toolDefinitionsSha256: null,
+          isErrorCount: null,
+        },
+      ],
+    });
+    expect(resumed.slice(1).every((row) => row.toolDefinitionsSha256 !== null)).toBe(true);
+  });
 });

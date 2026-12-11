@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildLunaHardComparisonReport, buildLunaUsageReport } from "../../../eval/luna/report.js";
+import { evalRunResultSchema } from "../../../eval/shared/schema.js";
 import { sha256 } from "../../../eval/shared/utilities.js";
 import { runRow } from "../support/records.js";
 
@@ -75,6 +76,46 @@ function easyCohortRows(
 }
 
 describe("Luna usage report", () => {
+  it("accepts pre-telemetry rows and keeps missing telemetry unknown", () => {
+    const current = row("legacy", "ultrathinking");
+    const legacy = JSON.parse(JSON.stringify(current)) as Record<string, unknown>;
+    delete legacy["toolDefinitionTokens"];
+    delete legacy["toolDefinitionsSha256"];
+    delete legacy["isErrorCount"];
+    const [step] = legacy["steps"] as Record<string, unknown>[];
+    delete step?.["toolDefinitionTokens"];
+    delete step?.["toolDefinitionsSha256"];
+    delete step?.["isErrorCount"];
+
+    const parsed = evalRunResultSchema.parse(legacy);
+    const report = buildLunaUsageReport({
+      hardRows: [parsed],
+      easyRows: [parsed],
+      easyTaskIds: [parsed.taskId],
+      modelSlot: parsed.modelSlot,
+      expectedRepeats: 1,
+    });
+
+    expect(parsed).toMatchObject({
+      toolDefinitionTokens: null,
+      toolDefinitionsSha256: null,
+      isErrorCount: null,
+      steps: [
+        {
+          toolDefinitionTokens: null,
+          toolDefinitionsSha256: null,
+          isErrorCount: null,
+        },
+      ],
+    });
+    expect(report.hardUsageByCondition.ultrathinking).toMatchObject({
+      toolDefinitionTokens: null,
+      requestsWithUnknownToolDefinitions: 1,
+      isErrorResults: null,
+      trialsWithUnknownIsErrorCount: 1,
+    });
+  });
+
   it("gates easy results on median paired no-call input overhead at the preregistered limit", () => {
     const { rows, taskIds } = easyCohortRows([100, 400, 400, 900], 600);
     const report = buildLunaUsageReport({
