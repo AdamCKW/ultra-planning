@@ -10,7 +10,11 @@ import {
   runProbeInputSchema,
 } from "../debugging/probes.js";
 import { gradeTaskAnswer } from "../grading/graders.js";
-import { parseEvaluationConfig, readEvaluationConfig, readTaskFile } from "../run/config.js";
+import {
+  parseEvaluationConfig,
+  readEvaluationConfigSnapshot,
+  readTaskFile,
+} from "../run/config.js";
 import { jsonValueSchema, parseJsonLines, readJsonFile } from "../shared/json.js";
 import { evalRunResultSchema } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
@@ -31,6 +35,7 @@ const corpusSchema = z.object({
 });
 const runManifestSchema = z.object({
   config: jsonValueSchema,
+  configSha256: z.string().regex(/^[0-9a-f]{64}$/),
   tasksSha256: z.string(),
   taskCount: z.int().positive(),
   executionMode: z.literal("chatgpt-plan"),
@@ -46,12 +51,10 @@ export interface ConditionUsage {
   thoughtCountP50: number | null;
   thoughtCountP90: number | null;
   thoughtCountMaximum: number | null;
-  isErrorResults: number | null;
-  trialsWithUnknownIsErrorCount: number;
+  isErrorResults: number;
   toolDefinitionTokens: number | null;
   toolDefinitionTokensByBasis: Record<ToolDefinitionBasis, number | null>;
   toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number>;
-  requestsWithUnknownToolDefinitionBasis: number;
   requestsWithToolDefinitions: number;
   requestsWithUnknownToolDefinitions: number;
   requestsLogged: number;
@@ -95,7 +98,6 @@ function toolDefinitionUsage(steps: readonly EvalRunResult["steps"][number][]): 
   toolDefinitionTokens: number | null;
   toolDefinitionTokensByBasis: Record<ToolDefinitionBasis, number | null>;
   toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number>;
-  requestsWithUnknownToolDefinitionBasis: number;
 } {
   const toolDefinitionRequestsByBasis: Record<ToolDefinitionBasis, number> = {
     "provider-request": 0,
@@ -117,53 +119,17 @@ function toolDefinitionUsage(steps: readonly EvalRunResult["steps"][number][]): 
         ? 0
         : totalWhenKnown(basisSteps.map((step) => step.toolDefinitionTokens));
   }
-  const hasSingleKnownBasis =
-    new Set(steps.map((step) => step.toolDefinitionBasis).filter((basis) => basis !== null)).size <=
-    1;
+  const nonzeroBases = new Set(
+    steps.filter((step) => step.toolDefinitionTokens !== 0).map((step) => step.toolDefinitionBasis),
+  );
   return {
     toolDefinitionTokens:
-      hasSingleKnownBasis && steps.every((step) => step.toolDefinitionBasis !== null)
+      nonzeroBases.size <= 1
         ? totalWhenKnown(steps.map((step) => step.toolDefinitionTokens))
         : null,
     toolDefinitionTokensByBasis,
     toolDefinitionRequestsByBasis,
-    requestsWithUnknownToolDefinitionBasis: steps.filter(
-      (step) => step.toolDefinitionBasis === null,
-    ).length,
   };
-}
-
-export function sameRunRelativeCwd(
-  reportDirectory: string,
-  configuredCwd: string | undefined,
-  configuredTaskFile: string,
-  recordedTaskFile: string,
-  recordedCwd: string | undefined,
-): boolean {
-  if (
-    configuredCwd !== undefined &&
-    recordedCwd !== undefined &&
-    path.isAbsolute(configuredCwd) &&
-    path.isAbsolute(recordedCwd)
-  ) {
-    return path.resolve(configuredCwd) === path.resolve(recordedCwd);
-  }
-  const reportRoot = path.resolve(reportDirectory);
-  const configuredTaskDirectory = path.dirname(path.resolve(reportRoot, configuredTaskFile));
-  const recordedTaskDirectory = path.dirname(path.resolve(recordedTaskFile));
-  const recordedConfigRoot = path.resolve(
-    recordedTaskDirectory,
-    path.relative(configuredTaskDirectory, reportRoot),
-  );
-  const configuredRelative = path.relative(
-    reportRoot,
-    path.resolve(reportRoot, configuredCwd ?? "."),
-  );
-  const recordedRelative = path.relative(
-    recordedConfigRoot,
-    path.resolve(recordedConfigRoot, recordedCwd ?? "."),
-  );
-  return configuredRelative === recordedRelative;
 }
 
 function usageForCondition(
@@ -185,13 +151,10 @@ function usageForCondition(
     thoughtCountP50: median(thoughtCounts),
     thoughtCountP90: percentileNearestRank(thoughtCounts, 0.9),
     thoughtCountMaximum: thoughtCounts.length === 0 ? null : Math.max(...thoughtCounts),
-    isErrorResults: totalWhenKnown(conditionRows.map((row) => row.isErrorCount)),
-    trialsWithUnknownIsErrorCount: conditionRows.filter((row) => row.isErrorCount === null).length,
+    isErrorResults: conditionRows.reduce((count, row) => count + row.isErrorCount, 0),
     toolDefinitionTokens: toolDefinitionTotals.toolDefinitionTokens,
     toolDefinitionTokensByBasis: toolDefinitionTotals.toolDefinitionTokensByBasis,
     toolDefinitionRequestsByBasis: toolDefinitionTotals.toolDefinitionRequestsByBasis,
-    requestsWithUnknownToolDefinitionBasis:
-      toolDefinitionTotals.requestsWithUnknownToolDefinitionBasis,
     requestsWithToolDefinitions: steps.filter(
       (step) => step.toolDefinitionTokens !== null && step.toolDefinitionTokens > 0,
     ).length,
@@ -625,10 +588,10 @@ async function loadRun(
 }> {
   const configName = `${cohort}.run.json`;
   const configPath = path.join(directory, configName);
-  if (sha256(await readFile(configPath)) !== files[configName]) {
+  const { config, sha256: configSha256 } = await readEvaluationConfigSnapshot(configPath);
+  if (configSha256 !== files[configName]) {
     throw new Error(`Changed Luna corpus config: ${configName}`);
   }
-  const config = await readEvaluationConfig(configPath);
   const { tasks, contents } = await readTaskFile(path.join(directory, config.taskFile));
   const tasksHash = sha256(contents);
   const resultPath = path.join(directory, config.resultsPath);
@@ -647,6 +610,7 @@ async function loadRun(
   const model = config.models[0];
   const actual = parseEvaluationConfig(manifest.config);
   if (
+    manifest.configSha256 !== configSha256 ||
     model?.provider !== "openai-chatgpt-plan" ||
     config.models.length !== 1 ||
     JSON.stringify(config.models) !== JSON.stringify(actual.models) ||
@@ -654,16 +618,12 @@ async function loadRun(
     config.maxSteps !== actual.maxSteps ||
     config.reserveFinalAnswer !== actual.reserveFinalAnswer ||
     config.systemPrompt !== actual.systemPrompt ||
+    config.baselineServer.version !== actual.baselineServer.version ||
+    config.baselineServer.command !== actual.baselineServer.command ||
+    JSON.stringify(config.baselineServer.args) !== JSON.stringify(actual.baselineServer.args) ||
     config.ultrathinkingServer.command !== actual.ultrathinkingServer.command ||
     JSON.stringify(config.ultrathinkingServer.args) !==
-      JSON.stringify(actual.ultrathinkingServer.args) ||
-    !sameRunRelativeCwd(
-      directory,
-      config.ultrathinkingServer.cwd,
-      config.taskFile,
-      actual.taskFile,
-      actual.ultrathinkingServer.cwd,
-    )
+      JSON.stringify(actual.ultrathinkingServer.args)
   ) {
     throw new Error(`Luna run settings differ from ${configName}.`);
   }

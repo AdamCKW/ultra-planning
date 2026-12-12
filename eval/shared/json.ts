@@ -31,7 +31,7 @@ export function parseWith<Schema extends z.ZodType>(
   return result.data;
 }
 
-function parseJson(text: string, label: string): JsonValue {
+export function parseJson(text: string, label: string): JsonValue {
   try {
     return jsonValueSchema.parse(JSON.parse(text));
   } catch (error) {

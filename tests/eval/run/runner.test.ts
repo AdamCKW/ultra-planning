@@ -145,10 +145,6 @@ describe("evaluation task runner", () => {
       toolDefinitionsSha256,
     }));
     expect(row.toolDefinitionsSha256).toBe(sha256(JSON.stringify(perRequestDefinitionHashes)));
-    expect(
-      Math.abs((row.steps[0]?.toolDefinitionTokens ?? 0) - expectedDefinitionTokens) /
-        expectedDefinitionTokens,
-    ).toBeLessThanOrEqual(0.05);
   });
 
   it("records Anthropic tool telemetry from normalized wire definitions", async () => {

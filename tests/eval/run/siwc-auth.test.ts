@@ -219,7 +219,7 @@ it("registers Chronovex MCP and resumes the saved session without another exchan
     /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/,
   );
 
-  const storage = join(directory.path, "ultra-planning", "siwc");
+  const storage = join(directory.path, "chronovex-mcp", "siwc");
   const registrationPath = join(storage, "registration.json");
   const registration = await readFile(registrationPath, "utf8");
   const sessionPath = join(storage, "session.json");
@@ -284,7 +284,7 @@ it.each([
   serveAuthorization({ authorization: attempt.authorization, ...overrides });
   await (await callback(attempt.authorization, { client_id: clientId, scope: planScope })).text();
   await expect(attempt.result).rejects.toThrow(error);
-  const storage = join(directory.path, "ultra-planning", "siwc");
+  const storage = join(directory.path, "chronovex-mcp", "siwc");
   await expect(stat(join(storage, "registration.json"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(stat(join(storage, "session.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -373,7 +373,7 @@ it("reconnects on a terminal refresh error using the saved client and account", 
   const attempt = await startSignIn();
   expect(refreshRequests).toHaveLength(1);
   expect(parameter(attempt.authorization, "client_id")).toBe(clientId);
-  const sessionPath = join(directory.path, "ultra-planning", "siwc", "session.json");
+  const sessionPath = join(directory.path, "chronovex-mcp", "siwc", "session.json");
   await expect(stat(sessionPath)).rejects.toMatchObject({ code: "ENOENT" });
   const authorizationRequests = serveAuthorization(attempt);
   await (await callback(attempt.authorization)).text();
@@ -440,6 +440,6 @@ it.skipIf(process.getuid === undefined)("rejects a session readable by another u
   await using directory = await createTempDirectory();
   vi.stubEnv("XDG_CONFIG_HOME", directory.path);
   await establishSession();
-  await chmod(join(directory.path, "ultra-planning", "siwc", "session.json"), 0o644);
+  await chmod(join(directory.path, "chronovex-mcp", "siwc", "session.json"), 0o644);
   await expect(signInWithChatGPT()).rejects.toThrow("session file must be owner-only");
 });

@@ -126,13 +126,6 @@ describe("deterministic corpus graders", () => {
       status: "graded",
       correct: false,
     });
-    const legacyTask = { ...task, graderId: "natural-plan-meeting-v1" as const };
-    await expect(
-      gradeTaskAnswer(
-        legacyTask,
-        JSON.stringify([first, second, { ...second, meetingId: "Unknown" }]),
-      ),
-    ).resolves.toMatchObject({ correct: true });
   });
 
   it("does not execute unsupported code languages", async () => {

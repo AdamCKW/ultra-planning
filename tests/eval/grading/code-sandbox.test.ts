@@ -4,7 +4,6 @@ import {
   buildDockerCommand,
   gradeCodeCandidate,
   runCodeInSandbox,
-  sandboxCandidateFilename,
 } from "../../../eval/grading/code-sandbox.js";
 
 import type {
@@ -35,14 +34,10 @@ const config: CodeSandboxConfig = {
 };
 
 describe("isolated code grader", () => {
-  it("uses the same language-specific candidate filename for writing and execution", () => {
-    expect(sandboxCandidateFilename("python")).toBe("candidate.py");
-    expect(sandboxCandidateFilename("javascript")).toBe("probe.mjs");
-  });
-
   it("builds a pinned Docker command without host, project, home, credential, or network access", () => {
     const command = buildDockerCommand({
       config,
+      language: "python",
       candidateDirectory: "/tmp/ultrathinking-code-fixture",
       containerIdFile: "/tmp/ultrathinking-docker-config-fixture/container.cid",
       dockerConfigDirectory: "/tmp/ultrathinking-docker-config-fixture",
@@ -70,6 +65,7 @@ describe("isolated code grader", () => {
     expect(
       buildDockerCommand({
         config: { ...config, memoryLimit: "512m", cpuLimit: "0.5", processLimit: 8 },
+        language: "python",
         candidateDirectory: "/tmp/candidate",
         containerIdFile: "/tmp/docker-config/container.cid",
         dockerConfigDirectory: "/tmp/docker-config",
@@ -78,6 +74,7 @@ describe("isolated code grader", () => {
     expect(() =>
       buildDockerCommand({
         config: { ...config, image: "python:latest" },
+        language: "python",
         candidateDirectory: "/tmp/candidate",
         containerIdFile: "/tmp/docker-config/container.cid",
         dockerConfigDirectory: "/tmp/docker-config",

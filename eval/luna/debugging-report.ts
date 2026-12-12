@@ -5,7 +5,8 @@ import { z } from "zod";
 
 import { analyzePairedComparison } from "../analysis/scoring.js";
 import { RUN_PROBE_TOOL_NAME } from "../debugging/probes.js";
-import { readEvaluationConfig, readTaskFile } from "../run/config.js";
+import { gradeTaskAnswer } from "../grading/graders.js";
+import { readEvaluationConfigSnapshot, readTaskFile } from "../run/config.js";
 import { parseJsonLines } from "../shared/json.js";
 import { evalRunResultSchema } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
@@ -13,6 +14,7 @@ import { sha256 } from "../shared/utilities.js";
 import { buildDebuggingTasks } from "./debugging.js";
 
 import type { PairedComparisonResult } from "../analysis/scoring.js";
+import type { EvaluationConfig } from "../run/config.js";
 import type { EvalRunResult, EvalTask } from "../shared/schema.js";
 
 type TokenMeasure = {
@@ -42,8 +44,7 @@ export interface DebuggingArmReport {
   };
   mcp: {
     calls: number;
-    isErrorResults: number | null;
-    rowsWithUnknownIsErrorCount: number;
+    isErrorResults: number;
     isErrorRate: number | null;
   };
   tokens: {
@@ -130,6 +131,7 @@ interface BuildDebuggingInvestigationReportOptions {
 
 const runManifestSchema = z.object({
   config: z.object({ runId: z.string() }),
+  configSha256: z.string().regex(/^[0-9a-f]{64}$/),
   taskCount: z.number().int().nonnegative(),
   tasksSha256: z.string().regex(/^[0-9a-f]{64}$/),
   executionMode: z.literal("chatgpt-plan"),
@@ -289,11 +291,7 @@ function summarizeArm(
   const gradedTrials = correctTrials + incorrectTrials;
   const allCalls = rows.flatMap(callsIn);
   const mcpCalls = allCalls.filter((call) => call.name !== RUN_PROBE_TOOL_NAME).length;
-  const rowsWithUnknownIsErrorCount = rows.filter((row) => row.isErrorCount === null).length;
-  const isErrorResults =
-    rowsWithUnknownIsErrorCount > 0
-      ? null
-      : rows.reduce((total, row) => total + (row.isErrorCount ?? 0), 0);
+  const isErrorResults = rows.reduce((count, row) => count + row.isErrorCount, 0);
   const trialCalls = uniqueRows.map(callsIn);
   const trialsWithCall = trialCalls.filter((calls) =>
     calls.some((call) => call.name === "investigation"),
@@ -321,8 +319,7 @@ function summarizeArm(
     mcp: {
       calls: mcpCalls,
       isErrorResults,
-      rowsWithUnknownIsErrorCount,
-      isErrorRate: mcpCalls === 0 || isErrorResults === null ? null : isErrorResults / mcpCalls,
+      isErrorRate: mcpCalls === 0 ? null : isErrorResults / mcpCalls,
     },
     tokens: usageForRows(rows),
   };
@@ -693,10 +690,7 @@ export function renderDebuggingInvestigationMarkdown(report: DebuggingInvestigat
   ].join("\n");
 }
 
-function assertRunConfiguration(
-  available: Awaited<ReturnType<typeof readEvaluationConfig>>,
-  prompted: Awaited<ReturnType<typeof readEvaluationConfig>>,
-): void {
+function assertRunConfiguration(available: EvaluationConfig, prompted: EvaluationConfig): void {
   const availableModel = available.models[0];
   const promptedModel = prompted.models[0];
   if (
@@ -734,19 +728,23 @@ function assertRunConfiguration(
     available.ultrathinkingServer.env?.["ULTRATHINKING_TOOLS"] !== "work_through,investigation" ||
     prompted.ultrathinkingServer.env?.["ULTRATHINKING_TOOLS"] !== "work_through,investigation"
   ) {
-    throw new Error("The Luna debugging configs do not match the required three-arm protocol.");
+    throw new Error(
+      "The Luna debugging configs do not match the required three-Condition protocol.",
+    );
   }
 }
 
 async function verifyManifest(
   manifestPath: string,
   runId: string,
+  configSha256: string,
   taskCount: number,
   taskSha256: string,
 ): Promise<void> {
   const value = runManifestSchema.parse(JSON.parse(await readFile(manifestPath, "utf8")));
   if (
     value.config.runId !== runId ||
+    value.configSha256 !== configSha256 ||
     value.taskCount !== taskCount ||
     value.tasksSha256 !== taskSha256
   ) {
@@ -754,18 +752,51 @@ async function verifyManifest(
   }
 }
 
-async function main(directory: string): Promise<void> {
+async function validateAndGradeRun(
+  rows: readonly EvalRunResult[],
+  config: EvaluationConfig,
+  tasks: ReadonlyMap<string, EvalTask>,
+): Promise<void> {
+  const model = config.models[0];
+  for (const row of rows) {
+    const task = tasks.get(row.taskId);
+    if (
+      task === undefined ||
+      row.runId !== config.runId ||
+      row.phase !== config.phase ||
+      row.systemPrompt !== config.systemPrompt ||
+      row.modelSlot !== model?.id ||
+      row.provider !== model.provider ||
+      row.model !== model.model ||
+      !config.conditions.includes(row.condition)
+    ) {
+      throw new Error(
+        `Result row does not match the run config: ${row.taskId}/${String(row.repeat)}.`,
+      );
+    }
+    const grade =
+      row.status === "completed" && row.answer !== null
+        ? await gradeTaskAnswer(task, row.answer)
+        : null;
+    row.correct = grade?.correct ?? null;
+    row.gradingStatus = grade?.status;
+  }
+}
+
+export async function reportDebuggingInvestigation(directory: string): Promise<void> {
   const availableConfigPath = path.join(directory, "available.run.json");
   const promptedConfigPath = path.join(directory, "prompted.run.json");
-  const availableConfig = await readEvaluationConfig(availableConfigPath);
-  const promptedConfig = await readEvaluationConfig(promptedConfigPath);
+  const { config: availableConfig, sha256: availableConfigSha256 } =
+    await readEvaluationConfigSnapshot(availableConfigPath);
+  const { config: promptedConfig, sha256: promptedConfigSha256 } =
+    await readEvaluationConfigSnapshot(promptedConfigPath);
   assertRunConfiguration(availableConfig, promptedConfig);
 
   const availableConfigDirectory = path.dirname(availableConfigPath);
   const promptedConfigDirectory = path.dirname(promptedConfigPath);
   const taskPath = path.resolve(availableConfigDirectory, availableConfig.taskFile);
   if (taskPath !== path.resolve(promptedConfigDirectory, promptedConfig.taskFile)) {
-    throw new Error("The no-MCP and prompted arms must use the same task file.");
+    throw new Error("The no-MCP and prompted Conditions must use the same task file.");
   }
   const { tasks, contents: taskContents } = await readTaskFile(taskPath);
   if (tasks.length !== 40)
@@ -795,16 +826,22 @@ async function main(directory: string): Promise<void> {
     verifyManifest(
       `${availableResultsPath}.manifest.json`,
       availableConfig.runId,
+      availableConfigSha256,
       tasks.length,
       taskSha256,
     ),
     verifyManifest(
       `${promptedResultsPath}.manifest.json`,
       promptedConfig.runId,
+      promptedConfigSha256,
       tasks.length,
       taskSha256,
     ),
   ]);
+
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  await validateAndGradeRun(availableRows, availableConfig, tasksById);
+  await validateAndGradeRun(promptedRows, promptedConfig, tasksById);
 
   const report = buildDebuggingInvestigationReport({
     tasks,
@@ -833,7 +870,7 @@ if (import.meta.main) {
     throw new Error("Usage: node --import tsx eval/luna/debugging-report.ts [artifact-directory]");
   }
   const projectRoot = path.resolve(import.meta.dirname, "../..");
-  await main(
+  await reportDebuggingInvestigation(
     path.resolve(process.argv[2] ?? path.join(projectRoot, "tmp/debugging-investigation-e3")),
   );
 }

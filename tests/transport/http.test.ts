@@ -7,7 +7,6 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { createHttpInvestigationScopes } from "../../src/mcp/investigation.js";
 import { createServer } from "../../src/mcp/server.js";
 import { readHttpServerOptions, startHttpServer } from "../../src/transport/http.js";
-import { callWorkThrough } from "../support/work-through-client.js";
 
 import type { RunningHttpServer } from "../../src/transport/http.js";
 
@@ -160,35 +159,6 @@ describe("Streamable HTTP server", () => {
     }
   });
 
-  it("serves only work_through by default over HTTP", async () => {
-    const server = await start("/custom/mcp");
-
-    const client = new Client({ name: "http-test-client", version: "1.0.0" });
-    try {
-      await client.connect(new StreamableHTTPClientTransport(server.endpoint));
-      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["work_through"]);
-
-      await callWorkThrough(client, { kind: "step", content: "first thought" });
-    } finally {
-      await client.close();
-    }
-  });
-
-  it("serves both tools over HTTP when Investigation is selected", async () => {
-    const server = await start("/custom/mcp", true);
-
-    const client = new Client({ name: "http-investigation-test-client", version: "1.0.0" });
-    try {
-      await client.connect(new StreamableHTTPClientTransport(server.endpoint));
-      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
-        "work_through",
-        "investigation",
-      ]);
-    } finally {
-      await client.close();
-    }
-  });
-
   it("rejects an explicitly empty Origin", async () => {
     const server = await start();
 
@@ -204,7 +174,10 @@ describe("Streamable HTTP server", () => {
   it("matches a valid Origin by hostname, regardless of scheme and port", async () => {
     const server = await start("/mcp", true);
 
-    const client = new Client({ name: "origin-test-client", version: "1.0.0" });
+    const client = new Client(
+      { name: "origin-test-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
     const transport = new StreamableHTTPClientTransport(server.endpoint, {
       fetch: async (input, init) => {
         const headers = new Headers(init?.headers);

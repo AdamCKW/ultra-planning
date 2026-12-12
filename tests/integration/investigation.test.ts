@@ -59,7 +59,10 @@ const command = {
 };
 
 async function connect(): Promise<Client> {
-  const client = new Client({ name: "investigation-test", version: "1.0.0" });
+  const client = new Client(
+    { name: "investigation-test", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
   await client.connect(new StdioClientTransport({ ...command, stderr: "pipe" }));
   return client;
 }
@@ -292,8 +295,19 @@ it("returns actionable errors for missing and extra fields over stdio", async ()
     const extraFieldText = extraField.content
       .map((block) => (block.type === "text" ? block.text : ""))
       .join("\n");
-    expect(extraFieldText).toContain("open does not take branchId");
-    expect(extraFieldText).toContain("Branch ID from open, inspect, or fork");
+    expect(extraFieldText).toContain("Remove branchId");
+
+    const invalidReference = await call({
+      action: "conclude",
+      investigationId: randomUUID(),
+      finding: "Bounded references",
+      observationIds: ["not-a-uuid"],
+    });
+    expect(invalidReference.isError).toBe(true);
+    const messages = invalidReference.content
+      .filter((block) => block.type === "text")
+      .map((block) => block.text);
+    expect(messages.join("\n")).toContain("valid observationIds");
   } finally {
     await client.close();
   }

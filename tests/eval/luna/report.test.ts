@@ -1,10 +1,10 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   assertAllowedNoMcpCalls,
   buildLunaHardComparisonReport,
   buildLunaUsageReport,
-  sameRunRelativeCwd,
 } from "../../../eval/luna/report.js";
 import { jsonObjectSchema } from "../../../eval/shared/json.js";
 import { evalRunResultSchema } from "../../../eval/shared/schema.js";
@@ -83,45 +83,6 @@ function easyCohortRows(
 }
 
 describe("Luna usage report", () => {
-  it("recognizes a copied run's relative working directory while preserving absolute provenance", () => {
-    expect(
-      sameRunRelativeCwd(
-        "/home/original/run",
-        "server",
-        "tasks/hard.jsonl",
-        "/home/original/run/tasks/hard.jsonl",
-        "/home/original/run/server",
-      ),
-    ).toBe(true);
-    expect(
-      sameRunRelativeCwd(
-        "/tmp/replay-copy",
-        "server",
-        "tasks/hard.jsonl",
-        "/home/original/run/tasks/hard.jsonl",
-        "/home/original/run/server",
-      ),
-    ).toBe(true);
-    expect(
-      sameRunRelativeCwd(
-        "/tmp/replay-copy",
-        "/home/original/shared-server",
-        "tasks/hard.jsonl",
-        "/home/original/run/tasks/hard.jsonl",
-        "/home/original/shared-server",
-      ),
-    ).toBe(true);
-    expect(
-      sameRunRelativeCwd(
-        "/tmp/replay-copy",
-        "other-server",
-        "tasks/hard.jsonl",
-        "/home/original/run/tasks/hard.jsonl",
-        "/home/original/run/server",
-      ),
-    ).toBe(false);
-  });
-
   it("accepts only task-owned host Probes in no-MCP debugging rows", () => {
     const debuggingTask = {
       id: "debug-probe",
@@ -194,54 +155,54 @@ describe("Luna usage report", () => {
     expect(() => assertAllowedNoMcpCalls(noMcpProbe, nonDebugTask)).toThrow(/no-MCP.*run_probe/i);
   });
 
-  it("accepts pre-telemetry rows and keeps missing telemetry unknown", () => {
-    const current = row("legacy", "ultrathinking");
-    const legacy = jsonObjectSchema.parse(JSON.parse(JSON.stringify(current)));
-    delete legacy["toolDefinitionTokens"];
-    delete legacy["toolDefinitionsSha256"];
-    delete legacy["toolDefinitionBasis"];
-    delete legacy["isErrorCount"];
-    const steps = legacy["steps"];
-    if (!Array.isArray(steps)) throw new Error("Expected saved steps.");
-    for (const step of steps) {
-      if (step === null || typeof step !== "object" || Array.isArray(step)) {
-        throw new Error("Expected a saved step object.");
-      }
-      delete step["toolDefinitionTokens"];
-      delete step["toolDefinitionsSha256"];
-      delete step["toolDefinitionBasis"];
-      delete step["isErrorCount"];
-    }
+  it("requires explicit telemetry on every result and request", () => {
+    const fields = fc.constantFrom("toolDefinitionTokens", "toolDefinitionsSha256", "isErrorCount");
+    fc.assert(
+      fc.property(fields, fc.boolean(), (field, request) => {
+        const current = row("current", "ultrathinking");
+        expect(evalRunResultSchema.safeParse(current).success).toBe(true);
+        const result = jsonObjectSchema.parse(JSON.parse(JSON.stringify(current)));
+        const step = jsonObjectSchema.parse(JSON.parse(JSON.stringify(current.steps[0])));
+        if (request) {
+          delete step[field];
+          result["steps"] = [step];
+        } else {
+          delete result[field];
+        }
+        expect(evalRunResultSchema.safeParse(result).success).toBe(false);
+      }),
+    );
+  });
 
-    const parsed = evalRunResultSchema.parse(legacy);
-    const report = buildLunaUsageReport({
-      hardRows: [parsed],
-      easyRows: [parsed],
-      easyTaskIds: [parsed.taskId],
-      modelSlot: parsed.modelSlot,
-      expectedRepeats: 1,
-    });
-
-    expect(parsed).toMatchObject({
-      toolDefinitionTokens: null,
-      toolDefinitionsSha256: null,
-      isErrorCount: null,
-      steps: [
-        {
-          toolDefinitionTokens: null,
-          toolDefinitionsSha256: null,
-          toolDefinitionBasis: null,
-          isErrorCount: null,
-        },
-      ],
-    });
-    expect(report.hardUsageByCondition.ultrathinking).toMatchObject({
-      toolDefinitionTokens: null,
-      requestsWithUnknownToolDefinitionBasis: 1,
-      requestsWithUnknownToolDefinitions: 1,
-      isErrorResults: null,
-      trialsWithUnknownIsErrorCount: 1,
-    });
+  it("preserves provider definition totals when any number of tool-free requests follow", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 10_000 }), fc.nat(8), (tokens, toolFreeCount) => {
+        const trial = row("current", "ultrathinking", {
+          steps: [
+            {
+              ...usageStep(0, 10, 5, null),
+              toolDefinitionBasis: "provider-request",
+              toolDefinitionTokens: tokens,
+            },
+            ...Array.from({ length: toolFreeCount }, (_, index) =>
+              usageStep(index + 1, 10, 5, null),
+            ),
+          ],
+        });
+        const report = buildLunaUsageReport({
+          hardRows: [trial],
+          easyRows: [],
+          easyTaskIds: ["easy-placeholder"],
+          modelSlot: trial.modelSlot,
+          expectedRepeats: 1,
+        });
+        expect(report.hardUsageByCondition.ultrathinking).toMatchObject({
+          toolDefinitionTokens: tokens,
+          requestsWithToolDefinitions: 1,
+          requestsWithUnknownToolDefinitions: 0,
+        });
+      }),
+    );
   });
 
   it("does not combine provider request and fixture catalog token counts", () => {

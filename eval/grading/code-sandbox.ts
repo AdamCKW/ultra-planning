@@ -44,7 +44,7 @@ export type CodeSandboxConfig = z.infer<typeof codeSandboxConfigSchema>;
 
 export type CodeExecutionLanguage = "python" | "javascript";
 
-export function sandboxCandidateFilename(language: CodeExecutionLanguage): string {
+function sandboxCandidateFilename(language: CodeExecutionLanguage): string {
   return language === "javascript" ? "probe.mjs" : "candidate.py";
 }
 
@@ -73,10 +73,10 @@ export function buildDockerCommand(options: {
   candidateDirectory: string;
   containerIdFile: string;
   dockerConfigDirectory: string;
-  language?: CodeExecutionLanguage;
+  language: CodeExecutionLanguage;
 }): DockerCommand {
   const config = codeSandboxConfigSchema.parse(options.config);
-  const language = options.language ?? "python";
+  const { language } = options;
   if (!path.isAbsolute(options.containerIdFile))
     throw new Error("Docker cidfile path must be absolute.");
   if (options.candidateDirectory.includes(","))

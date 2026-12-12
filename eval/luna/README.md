@@ -1,6 +1,6 @@
 # Luna planning comparison
 
-This eval measures what happens when GPT-6 Luna can choose to use Ultra Planning MCP. Both Conditions get the same tasks, instructions, and eight-request limit per trial. `no-mcp` supplies no tool definitions. `ultrathinking` offers the real MCP server with automatic tool selection. Both Conditions use the operator's ChatGPT plan, reasoning effort `none`, and Standard processing.
+This eval measures what happens when GPT-6 Luna can choose to use Chronovex MCP. All Conditions get the same tasks, instructions, and eight-request limit per trial. `no-mcp` supplies no MCP tools. `baseline` offers Sequential Thinking in the hard run. `ultrathinking` offers Chronovex with automatic tool selection. All Conditions use the operator's ChatGPT plan, reasoning effort `none`, and Standard processing.
 
 | Category    | Tasks | Source or generator                                          | Repeats per Condition |
 | ----------- | ----: | ------------------------------------------------------------ | --------------------: |
@@ -10,7 +10,7 @@ This eval measures what happens when GPT-6 Luna can choose to use Ultra Planning
 | Debugging   |    40 | Task-owned JavaScript Probes executed by the host sandbox    |                     2 |
 | Easy        |    40 | GSM8K test subset                                            |                     1 |
 
-The last request runs with tools disabled if the model reaches it. The paired corpus has 200 tasks and 720 trials. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../docs/research/luna-benchmark-inventory.md) for the source selection rationale.
+The last request runs with tools disabled if the model reaches it. The primary schedule contains 960 hard trials and 80 easy trials across 200 tasks. The run can send up to eight model requests per trial, depending on tool use. See the [benchmark inventory](../../docs/research/luna-benchmark-inventory.md) for the source selection rationale.
 
 ## Prepare the corpus
 

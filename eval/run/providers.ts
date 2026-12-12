@@ -3,7 +3,7 @@ import { createOpenAI, openai } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { z } from "zod";
 
-import { jsonObjectSchema, jsonValueSchema } from "../shared/json.js";
+import { jsonValueSchema } from "../shared/json.js";
 
 import type { JsonValue } from "../shared/json.js";
 import type { ApiModelSlot, ChatGPTPlanSlot, ModelSlot } from "./config.js";
@@ -12,6 +12,16 @@ import type { LanguageModel } from "ai";
 const OPENAI_API = "https://api.openai.com/v1";
 const chatGPTModel = z.object({ slug: z.string(), visibility: z.string().optional() });
 const chatGPTModelCatalog = z.object({ models: z.array(chatGPTModel) });
+
+const providerToolPayload = z.object({ tools: z.array(jsonValueSchema) });
+export const providerToolBody = z.preprocess((body) => {
+  if (typeof body !== "string") return body;
+  try {
+    return providerToolPayload.parse(JSON.parse(body));
+  } catch {
+    return undefined;
+  }
+}, providerToolPayload);
 
 export async function openChatGPTPlan(
   accessToken: string,
@@ -46,18 +56,8 @@ export async function openChatGPTPlan(
       apiKey: accessToken,
       baseURL: OPENAI_API,
       fetch: async (input, init) => {
-        const body = init?.body;
-        if (typeof body === "string") {
-          try {
-            const parsed = jsonValueSchema.parse(JSON.parse(body));
-            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-              const tools = parsed["tools"];
-              if (Array.isArray(tools)) onProviderRequestTools?.(tools);
-            }
-          } catch {
-            // The provider request still proceeds; missing telemetry stays unavailable.
-          }
-        }
+        const parsed = providerToolBody.safeParse(init?.body);
+        if (parsed.success) onProviderRequestTools?.(parsed.data.tools);
         return await fetchOpenAI(input, { ...init, redirect: "error" });
       },
     });
@@ -80,20 +80,8 @@ function anthropicFetch(
   onProviderRequestTools?: (definitions: readonly JsonValue[]) => void,
 ): typeof fetch {
   return async (input, init) => {
-    const body = init?.body;
-    if (onProviderRequestTools !== undefined && typeof body === "string") {
-      try {
-        const request = jsonObjectSchema.safeParse(JSON.parse(body));
-        if (request.success) {
-          const definitions = jsonValueSchema.safeParse(request.data["tools"]);
-          if (definitions.success && Array.isArray(definitions.data)) {
-            onProviderRequestTools(definitions.data);
-          }
-        }
-      } catch {
-        // Telemetry is best effort; never block the provider request.
-      }
-    }
+    const parsed = providerToolBody.safeParse(init?.body);
+    if (parsed.success) onProviderRequestTools?.(parsed.data.tools);
     return await fetch(input, init);
   };
 }

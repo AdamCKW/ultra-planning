@@ -1,5 +1,7 @@
 # Streamable HTTP
 
+The HTTP host must support MCP `2026-07-28`.
+
 The CLI uses stdio unless you explicitly select HTTP:
 
 ```sh

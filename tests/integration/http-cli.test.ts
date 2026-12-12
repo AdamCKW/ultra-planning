@@ -150,7 +150,10 @@ describe("CLI over Streamable HTTP", () => {
     const runningServer = server;
     if (runningServer === undefined) throw new Error("HTTP CLI did not start");
 
-    const client = new Client({ name: "http-cli-test-client", version: "1.0.0" });
+    const client = new Client(
+      { name: "http-cli-test-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
     onTestFinished(async () => {
       await client.close();
     });
@@ -168,11 +171,39 @@ describe("CLI over Streamable HTTP", () => {
     expect(runningServer.output.stdout).toBe("");
   });
 
+  it("rejects the 2025 initialization handshake", async () => {
+    if (server === undefined) throw new Error("HTTP CLI did not start");
+    const response = await fetch(server.endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "http-2025-client", version: "1.0.0" },
+        },
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("-32022");
+  });
+
   it("retains isolated Investigation scopes across HTTP requests and reclaims delete capacity", async () => {
     const runningServer = investigationServer;
     if (runningServer === undefined) throw new Error("HTTP Investigation server did not start");
 
-    const client = new Client({ name: "http-investigation-test-client", version: "1.0.0" });
+    const client = new Client(
+      { name: "http-investigation-test-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
     onTestFinished(async () => {
       await client.close();
     });

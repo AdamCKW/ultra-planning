@@ -1,15 +1,20 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDebuggingInvestigationReport,
   readRecoveryMetadata,
   renderDebuggingInvestigationMarkdown,
+  reportDebuggingInvestigation,
 } from "../../../eval/luna/debugging-report.js";
-import { runRow } from "../support/records.js";
+import { buildDebuggingTasks } from "../../../eval/luna/debugging.js";
+import { sha256 } from "../../../eval/shared/utilities.js";
+import { evaluationConfig, runRow } from "../support/records.js";
+import { createTempDirectory } from "../support/temp-directory.js";
 
 import type { EvalRunResult, EvalTask, StepLog } from "../../../eval/shared/schema.js";
 
@@ -121,6 +126,119 @@ function rowsFor(
 }
 
 describe("debugging Investigation report", () => {
+  it("rejects run substitutions and regrades the saved answers before reporting", async () => {
+    await using directory = await createTempDirectory();
+    const corpus = buildDebuggingTasks();
+    const task = corpus[0];
+    if (task === undefined) throw new Error("Expected a debugging task.");
+    const taskContents = `${corpus.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+    await writeFile(path.join(directory.path, "tasks.jsonl"), taskContents);
+    const model = {
+      id: "gpt-6-luna-none",
+      provider: "openai-chatgpt-plan",
+      model: "gpt-6-luna",
+      reasoningEffort: "none",
+      repeats: 2,
+    } as const;
+    const base = evaluationConfig({
+      phase: "scored",
+      taskFile: "tasks.jsonl",
+      models: [model],
+      maxSteps: 8,
+      reserveFinalAnswer: true,
+      budgetLimitUsd: 1,
+      ultrathinkingServer: {
+        command: "node",
+        args: ["dist/index.js"],
+        cwd: "../..",
+        env: { ULTRATHINKING_TOOLS: "work_through,investigation" },
+      },
+      codeSandbox: {
+        image:
+          "node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f",
+      },
+    });
+    const available = {
+      ...base,
+      runId: "available",
+      conditions: ["no-mcp", "ultrathinking"],
+      systemPrompt: "Solve the task and give a concise answer. Use tools only when useful.",
+      resultsPath: "available.results.jsonl",
+    };
+    const prompted = {
+      ...base,
+      runId: "prompted",
+      conditions: ["ultrathinking"],
+      systemPrompt:
+        "Solve the task and give a concise answer. For debugging, open an Investigation, run any available Probe, and record its result as an Observation before answering.",
+      resultsPath: "prompted.results.jsonl",
+    };
+    for (const config of [available, prompted]) {
+      const configText = JSON.stringify(config);
+      await writeFile(path.join(directory.path, `${config.runId}.run.json`), configText);
+      await writeFile(
+        path.join(directory.path, `${config.resultsPath}.manifest.json`),
+        JSON.stringify({
+          config: { runId: config.runId },
+          configSha256: sha256(configText),
+          tasksSha256: sha256(taskContents),
+          taskCount: corpus.length,
+          executionMode: "chatgpt-plan",
+        }),
+      );
+      await writeFile(path.join(directory.path, config.resultsPath), "");
+    }
+    const savedRow = runRow({
+      runId: available.runId,
+      systemPrompt: available.systemPrompt,
+      modelSlot: model.id,
+      model: model.model,
+      provider: model.provider,
+      taskId: task.id,
+      category: task.category,
+      prompt: task.prompt,
+      expectedAnswer: task.expectedAnswer,
+      condition: "no-mcp",
+      answer: "wrong",
+      correct: true,
+    });
+    const resultsPath = path.join(directory.path, available.resultsPath);
+    const reportPath = path.join(directory.path, "comparison.partial.json");
+    await writeFile(resultsPath, `${JSON.stringify(savedRow)}\n`);
+    await reportDebuggingInvestigation(directory.path);
+    const reportText = await readFile(reportPath, "utf8");
+    expect(JSON.parse(reportText)).toMatchObject({
+      arms: { "no-mcp": { correctTrials: 0, gradedTrials: 1 } },
+    });
+
+    const availableConfigPath = path.join(directory.path, "available.run.json");
+    await writeFile(
+      availableConfigPath,
+      JSON.stringify({
+        ...available,
+        baselineServer: { ...available.baselineServer, env: { CHANGED_SERVER_SETTING: "on" } },
+      }),
+    );
+    await expect(reportDebuggingInvestigation(directory.path)).rejects.toThrow(/manifest/i);
+    expect(await readFile(reportPath, "utf8")).toBe(reportText);
+    await writeFile(availableConfigPath, JSON.stringify(available));
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom("runId", "model", "provider", "systemPrompt", "condition"),
+        async (field) => {
+          await writeFile(
+            resultsPath,
+            `${JSON.stringify({ ...savedRow, [field]: field === "provider" ? "fixture" : "baseline" })}\n`,
+          );
+          await expect(reportDebuggingInvestigation(directory.path)).rejects.toThrow();
+          expect(await readFile(reportPath, "utf8")).toBe(reportText);
+        },
+      ),
+      { numRuns: 20 },
+    );
+  });
+
   it("reports Condition accuracy, actual Investigation calls, MCP errors, tokens, and comparisons", () => {
     const noMcpRows = rowsFor(
       "no-mcp",

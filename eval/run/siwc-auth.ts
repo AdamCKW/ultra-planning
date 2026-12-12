@@ -607,7 +607,7 @@ export async function signInWithChatGPT(options: SignInOptions = {}): Promise<st
     xdgConfigHome !== undefined && isAbsolute(xdgConfigHome)
       ? xdgConfigHome
       : join(homedir(), ".config");
-  const directory = join(configHome, "ultra-planning", "siwc");
+  const directory = join(configHome, "chronovex-mcp", "siwc");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const storage = await lstat(directory);
   if (

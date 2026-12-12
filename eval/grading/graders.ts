@@ -360,34 +360,6 @@ function parseMeetingSchedule(value: string): MeetingSchedule | null {
   }
 }
 
-function validMeetingCount(schedule: MeetingSchedule, constraints: MeetingConstraints): number {
-  const byId = new Map(constraints.meetings.map((meeting) => [meeting.id, meeting]));
-  const scheduled = new Set<string>();
-  let previousEnd = constraints.dayStart;
-  let previousLocation = constraints.startLocation;
-  let validCount = 0;
-  for (const item of schedule) {
-    const meeting = byId.get(item.meetingId);
-    if (meeting === undefined || scheduled.has(item.meetingId)) continue;
-    const travel = constraints.travelMinutes[previousLocation]?.[meeting.location];
-    if (travel === undefined) continue;
-    const hasRoomForTravel = item.startMinute >= previousEnd + travel;
-    const isInsideWindow =
-      item.startMinute >= meeting.earliestStart && item.endMinute <= meeting.latestEnd;
-    const hasDuration = item.endMinute - item.startMinute === meeting.durationMinutes;
-    const isInsideDay =
-      item.startMinute >= constraints.dayStart && item.endMinute <= constraints.dayEnd;
-    const isNoOverlap = item.startMinute >= previousEnd;
-    scheduled.add(item.meetingId);
-    if (!(hasRoomForTravel && isInsideWindow && hasDuration && isInsideDay && isNoOverlap))
-      continue;
-    validCount += 1;
-    previousEnd = item.endMinute;
-    previousLocation = meeting.location;
-  }
-  return validCount;
-}
-
 function isValidMeetingSchedule(
   schedule: MeetingSchedule,
   constraints: MeetingConstraints,
@@ -590,16 +562,6 @@ export async function gradeTaskAnswer(
         : graded(
             slot.day === expected.day && slot.start === expected.start && slot.end === expected.end,
             "NATURAL PLAN calendar uses exact parsed-slot matching; valid alternatives may be marked wrong.",
-          );
-    }
-    case "natural-plan-meeting-v1": {
-      const constraints = parseMeetingConstraints(task.graderData);
-      const schedule = parseMeetingSchedule(answer);
-      return constraints === null || schedule === null
-        ? ungraded("Meeting constraints or schedule JSON is missing or unsupported.")
-        : graded(
-            validMeetingCount(schedule, constraints) === constraints.targetMeetingCount,
-            "Meeting plans are checked for travel, windows, durations, conflicts and gold valid-meeting count.",
           );
     }
     case "natural-plan-meeting-v2": {

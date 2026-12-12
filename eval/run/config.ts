@@ -3,8 +3,9 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
 import { codeSandboxConfigSchema } from "../grading/code-sandbox.js";
-import { jsonObjectSchema, parseJsonLines, parseWith, readJsonFile } from "../shared/json.js";
+import { jsonObjectSchema, parseJson, parseJsonLines, parseWith } from "../shared/json.js";
 import { conditionSchema, evalTaskSchema, phaseSchema, providerSchema } from "../shared/schema.js";
+import { sha256 } from "../shared/utilities.js";
 
 import { MAX_BUDGET_USD } from "./spend.js";
 
@@ -133,8 +134,18 @@ export function parseEvaluationConfig(value: JsonValue): EvaluationConfig {
   return parseWith(configSchema, value, "evaluation config");
 }
 
+export async function readEvaluationConfigSnapshot(path: string): Promise<{
+  config: EvaluationConfig;
+  sha256: string;
+}> {
+  const contents = await readFile(path);
+  const parsed = parseJson(contents.toString("utf8"), `evaluation config ${path}`);
+  const config = parseEvaluationConfig(parsed);
+  return { config, sha256: sha256(contents) };
+}
+
 export async function readEvaluationConfig(path: string): Promise<EvaluationConfig> {
-  return await readJsonFile(path, configSchema, "evaluation config");
+  return (await readEvaluationConfigSnapshot(path)).config;
 }
 
 export async function readTaskFile(path: string): Promise<{ tasks: EvalTask[]; contents: string }> {

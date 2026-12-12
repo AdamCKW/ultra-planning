@@ -86,13 +86,30 @@ describe("CLI over stdio", () => {
     expect(diagnostics).toContain("MCP server running on stdio");
   });
 
+  it("rejects the 2025 initialization handshake", async () => {
+    const client = new Client(
+      { name: "stdio-2025-client", version: "1.0.0" },
+      { versionNegotiation: { mode: "legacy" } },
+    );
+    try {
+      await expect(
+        client.connect(new StdioClientTransport({ ...serverCommand, stderr: "pipe" })),
+      ).rejects.toThrow();
+    } finally {
+      await client.close();
+    }
+  });
+
   it("offers investigation when selected at launch", async () => {
     const transport = new StdioClientTransport({
       ...serverCommand,
       env: { ULTRATHINKING_TOOLS: "work_through,investigation" },
       stderr: "pipe",
     });
-    const client = new Client({ name: "stdio-investigation-client", version: "1.0.0" });
+    const client = new Client(
+      { name: "stdio-investigation-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
 
     try {
       await client.connect(transport);
@@ -122,7 +139,10 @@ describe("CLI over stdio", () => {
       env: { ULTRATHINKING_SOFT_CAP_THRESHOLD: "2" },
       stderr: "pipe",
     });
-    const client = new Client({ name: "stdio-config-client", version: "1.0.0" });
+    const client = new Client(
+      { name: "stdio-config-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+    );
 
     try {
       await client.connect(transport);

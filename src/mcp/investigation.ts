@@ -396,16 +396,11 @@ function validationIssueMessage(
   }
 
   if (issue.code === "unrecognized_keys") {
-    const sources = issue.keys.map(
-      (propertyName) =>
-        fieldDescription(actionJson, propertyName) ??
-        `Remove ${propertyName}; ${action} accepts only its listed fields.`,
-    );
-    return `${action} does not take ${issue.keys.join(", ")}. ${sources.join(" ")}`;
+    return `Remove ${issue.keys.join(", ")}. ${action} accepts only its listed fields.`;
   }
 
-  const propertyName = issue.path.at(-1);
-  if (typeof propertyName !== "string") {
+  const propertyName = issue.path.findLast((segment) => typeof segment === "string");
+  if (propertyName === undefined) {
     return issue.message;
   }
 

@@ -57,13 +57,16 @@ async function start(): Promise<void> {
 
   const createConfiguredServer = (): ReturnType<typeof createServer> => createServer(serverOptions);
   if (transport === "stdio") {
-    const handle = serveStdio(() => {
-      const server = createConfiguredServer();
-      if (serverOptions.tools.includes(INVESTIGATION_TOOL_NAME)) {
-        registerInvestigation(server);
-      }
-      return server;
-    });
+    const handle = serveStdio(
+      () => {
+        const server = createConfiguredServer();
+        if (serverOptions.tools.includes(INVESTIGATION_TOOL_NAME)) {
+          registerInvestigation(server);
+        }
+        return server;
+      },
+      { legacy: "reject" },
+    );
     console.error("MCP server running on stdio");
     onSignals(async () => {
       await handle.close();

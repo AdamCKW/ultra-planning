@@ -123,13 +123,16 @@ export async function startHttpServer(
   includeInvestigation = false,
 ): Promise<RunningHttpServer> {
   const scopes = includeInvestigation ? createHttpInvestigationScopes() : undefined;
-  const handler = createMcpHandler(() => {
-    const server = createMcpServerFactory();
-    if (scopes !== undefined) {
-      registerHttpInvestigation(server, scopes);
-    }
-    return server;
-  });
+  const handler = createMcpHandler(
+    () => {
+      const server = createMcpServerFactory();
+      if (scopes !== undefined) {
+        registerHttpInvestigation(server, scopes);
+      }
+      return server;
+    },
+    { legacy: "reject" },
+  );
   const closeHandlerAndScopes = async (closeServer?: () => Promise<void>): Promise<void> => {
     try {
       if (closeServer !== undefined) {

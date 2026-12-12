@@ -11,7 +11,7 @@ import {
   investigationFixtureServer,
   nudgeFixtureServer,
 } from "./fixtures/servers.js";
-import { readEvaluationConfig, readTaskFile } from "./run/config.js";
+import { readEvaluationConfigSnapshot, readTaskFile } from "./run/config.js";
 import { createProviderModel, openChatGPTPlan } from "./run/providers.js";
 import { formatError, runEvaluation } from "./run/runner.js";
 import { FileBudgetLedger } from "./run/spend.js";
@@ -35,6 +35,7 @@ export function shouldPersistResultRow(mode: ExecutionMode, row: EvalRunResult):
 
 interface EvaluationManifest {
   config: EvaluationConfig;
+  configSha256: string;
   tasksSha256: string;
   taskCount: number;
   integrationCommit: string;
@@ -227,7 +228,8 @@ export async function runEvaluationCommand(
   const argumentsParsed = parseArguments(argumentsList);
   const configFilePath = path.resolve(argumentsParsed.configPath);
   const configDirectory = path.dirname(configFilePath);
-  const sourceConfig = await readEvaluationConfig(configFilePath);
+  const { config: sourceConfig, sha256: configSha256 } =
+    await readEvaluationConfigSnapshot(configFilePath);
   const resolvedConfig = resolveConfigPaths(sourceConfig, configDirectory);
   const config = configForMode(resolvedConfig, argumentsParsed.mode);
   const { tasks, contents: taskContents } = await readTaskFile(config.taskFile);
@@ -256,6 +258,7 @@ export async function runEvaluationCommand(
   try {
     const manifest: EvaluationManifest = {
       config: manifestConfig(config),
+      configSha256,
       tasksSha256: sha256(taskContents),
       taskCount: tasks.length,
       integrationCommit: gitCommit(),

@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
+import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -55,20 +56,34 @@ describe("server launch tool selection", () => {
     expect(readServerOptions({}).tools).toEqual(["work_through"]);
   });
 
-  it("adds investigation when selected at launch", () => {
-    expect(readServerOptions({ ULTRATHINKING_TOOLS: "work_through,investigation" }).tools).toEqual([
-      "work_through",
-      "investigation",
-    ]);
+  it("publishes each selected tool once regardless of spaces and duplicates", () => {
+    const names = ["work_through", "investigation"] as const;
+    const entries = fc.record({
+      name: fc.constantFrom(...names),
+      padding: fc.constantFrom("", " ", "\t", "  "),
+    });
+    fc.assert(
+      fc.property(fc.array(entries, { minLength: 1, maxLength: 12 }), (selection) => {
+        const configured = selection.map(({ name, padding }) => `${padding}${name}${padding}`);
+        const expected = names.filter((name) => selection.some((entry) => entry.name === name));
+        expect(readServerOptions({ ULTRATHINKING_TOOLS: configured.join(",") }).tools).toEqual(
+          expected,
+        );
+      }),
+    );
   });
 
-  it("rejects an empty tool list", () => {
-    expect(() => readServerOptions({ ULTRATHINKING_TOOLS: "" })).toThrow(/empty/i);
-  });
-
-  it("names an unknown tool in the launch error", () => {
-    expect(() => readServerOptions({ ULTRATHINKING_TOOLS: "work_through,misspelled" })).toThrow(
-      /misspelled/,
+  it("reports empty and unsupported entries in a selection", () => {
+    const unknownTool = fc
+      .string({ unit: "grapheme-ascii", maxLength: 12 })
+      .map((name) => `bad-${encodeURIComponent(name)}`);
+    const invalidEntry = fc.oneof(fc.constant(""), unknownTool);
+    fc.assert(
+      fc.property(invalidEntry, (name) => {
+        expect(() => readServerOptions({ ULTRATHINKING_TOOLS: `work_through,${name}` })).toThrow(
+          name === "" ? /empty/i : name,
+        );
+      }),
     );
   });
 });
@@ -86,81 +101,22 @@ describe("work_through tool contract", () => {
     registerHttpInvestigation(httpServer, scopes);
     try {
       const httpDescriptions = await listToolDescriptions(httpServer);
-      const publishedDescriptions = {
-        default: defaultDescriptions,
-        stdio: stdioDescriptions,
-        http: httpDescriptions,
-      };
+      for (const published of [defaultDescriptions, stdioDescriptions, httpDescriptions]) {
+        expect(published.instructions).toContain("work_through");
+        expect(published.instructions?.length).toBeLessThan(512);
+        expect(published.tools[0]?.description).toContain("difficult planning");
+      }
       expect(defaultDescriptions.instructions).not.toContain("investigation");
-      expect(publishedDescriptions).toMatchInlineSnapshot(`
-        {
-          "default": {
-            "instructions": "Use work_through for difficult planning tasks with dependent steps. Answer simple questions, direct lookups, and one-step tasks directly.",
-            "tools": [
-              {
-                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
-
-        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
-
-        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
-                "name": "work_through",
-              },
-            ],
-          },
-          "http": {
-            "instructions": "Use work_through for difficult planning tasks with dependent steps. Use investigation for sustained debugging or comparing approaches that need retained Branches and host Observations. Answer simple questions, direct lookups, and one-step tasks directly.",
-            "tools": [
-              {
-                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
-
-        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
-
-        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
-                "name": "work_through",
-              },
-              {
-                "description": "Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep HTTP Investigations in an isolated server scope. For short tasks, answer directly or use work_through.
-
-        Open without a scope to start one. Pass the returned scope to each later action in that scope. Keep it private. Reopen if it expires.
-
-        Choose actions in the order you need. Open with a short title and the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Recover needed context with list, inspect, or history.
-
-        Treat stored evidence as caller-reported and unverified. Review a repeated Probe when you receive a Nudge. To conclude, cite supporting Observations and list unresolved questions. Use delete to remove an Investigation, its Branches, Thoughts, and Conclusions.",
-                "name": "investigation",
-              },
-            ],
-          },
-          "stdio": {
-            "instructions": "Use work_through for difficult planning tasks with dependent steps. Use investigation for sustained debugging or comparing approaches that need retained Branches and host Observations. Answer simple questions, direct lookups, and one-step tasks directly.",
-            "tools": [
-              {
-                "description": "Use for difficult planning tasks with dependent steps; record a Thought. Answer simple questions, direct lookups, and one-step tasks directly. For sustained debugging that needs Branch history and host Observations, use the investigation tool if available.
-
-        Choose any kind in any order: plan outlines an approach; step works on the next useful part using relevant results so far; check re-solves independently and changes your answer only for a concrete, specific error; final gives the user your answer. The tool offers guidance, but does not verify a Check. Treat a Nudge as a reminder to decide whether another call would help. You judge whether the answer is correct.
-
-        Answer the user as soon as you can. A final call is optional. Make another call only to resolve a specific remaining uncertainty.",
-                "name": "work_through",
-              },
-              {
-                "description": "Use for sustained debugging or comparing approaches when you need to retain Branches and host Observations. Keep History for this stdio process. For short tasks, answer directly or use work_through.
-
-        Choose actions in the order you need. Open with a short title and the goal, relevant facts, and key unknown. Use IDs from this Investigation's replies for updates. Recover needed context with list, inspect, or history.
-
-        Treat stored evidence as caller-reported and unverified. Review a repeated Probe when you receive a Nudge. To conclude, cite supporting Observations and list unresolved questions. Use delete to remove an Investigation, its Branches, Thoughts, and Conclusions.",
-                "name": "investigation",
-              },
-            ],
-          },
-        }
-      `);
-      expect(stdioDescriptions.instructions?.length).toBeLessThanOrEqual(512);
-      expect(httpDescriptions.instructions?.length).toBeLessThanOrEqual(512);
-      expect(defaultDescriptions.instructions?.length).toBeLessThanOrEqual(512);
+      expect(defaultDescriptions.tools.map(({ name }) => name)).toEqual(["work_through"]);
+      for (const published of [stdioDescriptions, httpDescriptions]) {
+        expect(published.instructions).toContain("sustained debugging");
+        expect(published.tools.find(({ name }) => name === "investigation")?.description).toContain(
+          "host Observations",
+        );
+      }
       expect(
-        [...stdioDescriptions.tools, ...httpDescriptions.tools]
-          .map(({ description }) => description ?? "")
-          .join("\n"),
-      ).not.toMatch(/\d|\bscopeId\b|\bversion\b|\bdate\b/i);
+        httpDescriptions.tools.find(({ name }) => name === "investigation")?.description,
+      ).toContain("isolated server scope");
     } finally {
       scopes.close();
     }

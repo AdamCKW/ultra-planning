@@ -31,6 +31,7 @@ import { jsonObjectSchema, jsonValueSchema } from "../shared/json.js";
 import { BASELINE_TOOL_NAME } from "../shared/schema.js";
 import { sha256 } from "../shared/utilities.js";
 
+import { providerToolBody } from "./providers.js";
 import { BudgetLimitError } from "./spend.js";
 
 import type { CodeExecutor } from "../grading/code-sandbox.js";
@@ -208,28 +209,6 @@ function toolDefinitionTelemetry(
     sha256: sha256(serialized),
     basis,
   };
-}
-
-function providerToolDefinitions(requestBody: JsonValue): JsonValue[] | undefined {
-  let parsedRequestBody = requestBody;
-  if (typeof parsedRequestBody === "string") {
-    try {
-      parsedRequestBody = jsonValueSchema.parse(JSON.parse(parsedRequestBody));
-    } catch {
-      return undefined;
-    }
-  }
-  if (
-    parsedRequestBody === null ||
-    typeof parsedRequestBody !== "object" ||
-    Array.isArray(parsedRequestBody)
-  ) {
-    return undefined;
-  }
-  const tools = parsedRequestBody["tools"];
-  if (!Array.isArray(tools)) return undefined;
-  const parsed = jsonValueSchema.safeParse(tools);
-  return parsed.success && Array.isArray(parsed.data) ? parsed.data : undefined;
 }
 
 function totalWhenKnown(values: readonly (number | null)[]): number | null {
@@ -713,17 +692,13 @@ async function runTaskCondition(options: {
           0,
         );
         const stepIsErrorCount = isErrorCountsByStep.get(globalStep) ?? 0;
-        const requestBody = jsonValueSchema.safeParse(step.request.body);
-        const requestDefinitions = requestBody.success
-          ? providerToolDefinitions(requestBody.data)
-          : undefined;
+        const definitions = providerToolBody.safeParse(step.request.body);
         const capturedRequestTelemetry = providerRequestTelemetryQueue.shift();
         const definitionTelemetry =
-          requestDefinitions !== undefined
-            ? toolDefinitionTelemetry(requestDefinitions, "provider-request")
-            : (capturedRequestTelemetry ??
-              definitionTelemetryByStep.get(globalStep) ??
-              UNAVAILABLE_TOOL_DEFINITION_TELEMETRY);
+          capturedRequestTelemetry ??
+          (definitions.success
+            ? toolDefinitionTelemetry(definitions.data.tools, "provider-request")
+            : (definitionTelemetryByStep.get(globalStep) ?? UNAVAILABLE_TOOL_DEFINITION_TELEMETRY));
         calls.push(...stepCalls);
         markedNudgeCount += stepNudges;
         stepRecords.push({
@@ -935,7 +910,7 @@ async function runTaskCondition(options: {
     config.codeSandbox,
   );
   const toolDefinitionTokens = totalWhenKnown(stepRecords.map((step) => step.toolDefinitionTokens));
-  const isErrorCount = totalWhenKnown(stepRecords.map((step) => step.isErrorCount));
+  const isErrorCount = stepRecords.reduce((count, step) => count + step.isErrorCount, 0);
   const toolDefinitionsSha256 = stepRecords.some((step) => step.toolDefinitionsSha256 === null)
     ? null
     : sha256(
